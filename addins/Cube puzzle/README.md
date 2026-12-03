@@ -11,7 +11,7 @@ a `Cube puzzle` component, whose sub-components are the gallery's containers.
 
 ## Gallery revision
 
-Gallery revision: 63769a5c8ac4e261b91ee4cfb66a587226af0c4f (`GALLERY_REVISION` in `config.py`)
+Gallery revision: 6174a3420aff074e6e63d98b97279dc2d757ee4e (`GALLERY_REVISION` in `config.py`)
 
 The add-in translates decad-gallery at this commit: `models/cubepuzzle`, and the M2 bolt and nut of `models/fastener`
 that it builds from through `internal/m2fastener`.

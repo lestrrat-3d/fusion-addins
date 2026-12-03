@@ -1,4 +1,4 @@
-"""Closed-form ends of the junction edges J1 (corner) and J2 (edge), and the J2 radius [junctions.go].
+"""Closed-form ends of the junction edges J1 (corner), J2 and J3 (edge), and the J2 radius [junctions.go].
 
 The Fusion glue fillets an edge only when both its end points lie within JUNCTION_MATCH of these points.
 """
@@ -64,6 +64,23 @@ def j2_ends(inner_round: float, w: float) -> list[EdgeEnds]:
     j2Ends]."""
     land = neck_landing(inner_round, w)
     return [(_on_sphere(x, land, RU, True), _on_sphere(x, land, RU, False)) for x in (-w, w)]
+
+
+def j3_ends(inner_round: float, w: float, rout: float) -> list[EdgeEnds]:
+    """The edge piece's six J3 edges on Rout, three for the neck face y = -LayerInner, then three for z = -LayerInner
+    [junctions.go j3Ends]. Each chain is the sphere-cylinder edge from the slab face x = -w to the plan round's tangent
+    line x = -(EdgeHalfLength - InnerRound), the plane-sphere edge across the neck face, and the sphere-cylinder edge on
+    to x = +w."""
+    e = EDGE_HALF_LENGTH - inner_round
+    land = neck_landing(inner_round, w)
+    out: list[EdgeEnds] = []
+    for along_y in (True, False):
+        end_l = _on_sphere(-w, land, rout, along_y)
+        round_l = _on_sphere(-e, -LAYER_INNER, rout, along_y)
+        round_r = _on_sphere(e, -LAYER_INNER, rout, along_y)
+        end_r = _on_sphere(w, land, rout, along_y)
+        out += [(end_l, round_l), (round_l, round_r), (round_r, end_r)]
+    return out
 
 
 def lobe_setback(inner_round: float, w: float, rout: float, r: float) -> float:

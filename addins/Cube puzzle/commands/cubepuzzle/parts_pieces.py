@@ -57,7 +57,7 @@ def raw_block(ctx: BuildContext, b: Block, what: str) -> adsk.fusion.BRepBody:
 
 
 def _junction(ctx: BuildContext, body: adsk.fusion.BRepBody, ends: list, radius: float, what: str) -> None:
-    """[junctions.go roundJ1 / roundJ2] Fillet the held junction edges in one feature.
+    """[junctions.go roundJ1 / roundJ2 / roundJ3] Fillet the held junction edges in one feature.
 
     # Deviation: a junction round Fusion refuses leaves the junction sharp, with a `fallback` line; the gallery has no
     # fallback. A wrong edge count still stops the build, as the gallery's heldEdges does."""
@@ -154,7 +154,11 @@ def build_edge(ctx: BuildContext) -> adsk.fusion.BRepBody:
     core = fusion.cut(ctx, core, shell, "edge shell cut")
     # Deviation: the Rin ball is one cut revolve, not a ball body and a cut (see fusion.cut_revolve).
     core = fusion.cut_revolve(ctx, XY, profiles.ball_loop(k.RIN), core, "edge inner sphere")
-    _junction(ctx, core, junctions.j2_ends(p.inner_round, dm.tongue_half_width), dm.lobe_round, "edge J2 round")
+    w = dm.tongue_half_width
+    _junction(ctx, core, junctions.j2_ends(p.inner_round, w), dm.lobe_round, "edge J2 round")
+    # J3 after J2, as the gallery orders it: decad builds the chain's end on the slab face only where J2's round has
+    # carried the plan-round cylinder past that face.
+    _junction(ctx, core, junctions.j3_ends(p.inner_round, w, dm.rout), k.ARM_ROOT_ROUND, "edge J3 round")
     for i, pose in enumerate(poses.EDGE_POSES):
         core = _pocket(ctx, core, pose, f"edge pocket {i + 1}")
     return core

@@ -95,10 +95,16 @@ class PartsTest(unittest.TestCase):
         order = rec.steps()
         for a, b in (("arm blob", "slab"), ("tongue tip rounds", "barrel"), ("barrel slab cut", "edge block and arm"),
                      ("edge shell cut", "edge inner sphere"), ("edge inner sphere", "edge J2 round"),
-                     ("edge J2 round", "edge pocket 1")):
+                     ("edge J2 round", "edge J3 round"), ("edge J3 round", "edge pocket 1")):
             self.assertLess(order.index(a), order.index(b), (a, b))
-        self.assertEqual([c[2] for c in rec.calls if c[0] == "held"], [2])
+        self.assertEqual([c[2] for c in rec.calls if c[0] == "held"], [2, 6])
         self.assertEqual([c[2] for c in rec.calls if c[0] == "fillet" and c[1] == "edge J2 round"], [0.5])
+        self.assertEqual([c[2] for c in rec.calls if c[0] == "fillet" and c[1] == "edge J3 round"], [0.8])
+
+    def test_refused_j3_round_falls_back(self):
+        rec, ctx = self.run_part("build_edge", refuse=("edge J3 round",))
+        self.assertEqual([(e, f["step"]) for e, f in ctx.log.records], [("fallback", "edge J3 round")])
+        self.assertIn("edge pocket 2", rec.steps("cut"))
 
     def test_center_revolves_about_minus_z(self):
         rec, _ = self.run_part("build_center")
