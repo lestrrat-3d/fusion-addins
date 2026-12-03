@@ -1,0 +1,13 @@
+{
+    "autodeskProduct": "Fusion",
+    "type": "addin",
+    "id": "c292ab99-77cc-4969-bd06-4f179ba19e60",
+    "author": "lestrrat-3d",
+    "description": {
+        "": "3 x 3 twisty cube puzzle from decad-gallery models/cubepuzzle"
+    },
+    "version": "",
+    "runOnStartup": false,
+    "supportedOS": "windows|mac",
+    "editEnabled": true
+}
