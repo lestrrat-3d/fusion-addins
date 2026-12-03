@@ -48,7 +48,7 @@ PEG_RADIUS = 2.25
 PEG_HOLE = PEG_RADIUS + PRESS_FIT  # registration hole radius
 BORE_RADIUS = 8.094  # 7.644 rotor swept circle + 0.45 Regular-fit play
 BORE_ROUND = 1.2
-BORE_END = fv.PIVOT_BLOCK_FROM  # the bore's half length along the rotor axis: the end wall; the pivot pocket opens through it
+BORE_END = fv.PIVOT_WALL  # the bore's half length along the rotor axis: the end wall; the pivot pocket opens through it
 # The bore's cone r + sqrt2 u = BORE_CONE stands 0.40 (the Regular fit) from the rotor's pyramid edge
 # r + sqrt2 u = sqrt2 (ROTOR_HALF_WIDTH + ROTOR_SQUARE_HALF): the edge's constant is 8.244 + sqrt2 * 15.531, and the fit
 # measured along r is BORE_CONE_FIT, of which the line keeps half beyond the edge's constant.

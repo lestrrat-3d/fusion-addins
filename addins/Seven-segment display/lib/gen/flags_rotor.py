@@ -1,4 +1,4 @@
-"""Outlines of the flag rotor: the tips, the rounded section, the yellow slab, the notches, the pin pockets, the pivot
+"""Outlines of the flag rotor: the tips, the rounded section, the yellow slab, the notches, the cone pockets, the pivot
 bores and the flat. Own copy of decad-gallery models/sevensegment rotors.go.
 
 The rotor is built in its local frame: local x is the rotor's x (the face normal at turn 0), local y is up and local z
@@ -11,7 +11,8 @@ from __future__ import annotations
 import math
 
 from . import flags_common as fc
-from .constants import FLAG_PIN_RADIUS
+from . import flags_pivot as fv
+from . import flags_slider as fs
 from .curves import Loop, Point
 from .truth import SEG_A, SEG_D, SEG_G
 
@@ -20,8 +21,8 @@ AXIS_A = (1 / SQRT2, 1 / SQRT2, 0.0)
 AXIS_B = (-1 / SQRT2, 1 / SQRT2, 0.0)
 AXIS_Z = (0.0, 0.0, 1.0)
 
-# The shells under the faces and the yellow's inset (0.8), the chamfer legs (0.5, 0.7, 0.8) and the pin pocket's play
-# (0.20) are print limits and fits: they keep their size in mm.
+# The shells under the faces and the yellow's inset (0.8), the chamfer legs (0.5, 0.7, 0.8) and the cone pocket's play
+# (0.20 to 0.481) are print limits and fits: they keep their size in mm.
 ROTOR_EDGE_ROUND = 0.75  # long edges; swept radius 4.875 * sqrt 2 + 0.75 = 7.644
 ROTOR_SQUARE_HALF = 15.0  # the section is square for |u| <= 15
 ROTOR_TIP_B = 18.525  # prism B's end points, so the pyramid edges stay sharp
@@ -31,8 +32,8 @@ NOTCH_END = 0.5  # notch end chamfer leg
 NOTCH_APEX = 0.8  # apex chamfer leg
 SLOT_START = 1.5
 SLOT_END = 4.05
-SLOT_RADIUS = FLAG_PIN_RADIUS + 0.2  # the pin pocket's radius: the pin's 0.75 plus 0.20
-POCKET_FLOOR_ROUND = 0.9  # the pin pocket's floor round
+SLOT_RADIUS = fs.CONE_INSERT_R + fs.CONE_FIT  # the pocket's radius: the cone's section at the mouth at full insertion plus its fit
+POCKET_FLOOR_ROUND = 0.9  # the cone pocket's floor round
 NOTCH_MOUTH = 0.7  # the mouth chamfer of a notch end within 0.8 of the tip slant, on hidden face 315
 YELLOW_HALF_WIDTH = fc.ROTOR_HALF_WIDTH - 0.8
 YELLOW_TIP_K = fc.ROTOR_HALF_WIDTH + ROTOR_SQUARE_HALF - 0.8  # chamfer |b| + |u| <= K runs 0.8 inside the pyramid edges
@@ -122,26 +123,27 @@ def apex_box(u0: float, u1: float) -> tuple[tuple[float, float, float, float], f
 
 
 def pocket(n: tuple[float, float, float]) -> tuple[Loop, float, float]:
-    """A pin pocket of a notch: the stadium outline, its start z and its length [pocketTool]."""
+    """A cone pocket of a notch: the stadium outline, its start z and its length [pocketTool]."""
     u1, end = n[1], n[2]
     return fc.stadium_loop(SLOT_START, SLOT_END, SLOT_RADIUS), u1 - 0.9, end - u1 + 0.9
 
 
-PIVOT_BORE_FLOOR = 16.2
-PIVOT_FLOOR_ROUND = 0.75
+PIVOT_BORE_FLOOR = fv.PIVOT_BORE_FLOOR  # u 15.85
+PIVOT_FLOOR_ROUND = 0.5
 PIVOT_ROOF_TOP = 1.00
-PIVOT_MOUTH_R = 1.395
+PIVOT_CONTACT_U = fv.PIVOT_CONTACT_U  # the bore's edge, where the 45 degree mouth starts: u 18.033
+PIVOT_MOUTH_R = fv.PIVOT_MOUTH_R  # the mouth's radius at the end face: 1.242
 
 
 def pivot_bore_meridian(sgn: float) -> list[Point]:
-    """One rotor end's revolved bore as an (r, z) section: the floor at u 16.2, a 0.75 round at the floor, the wall of
-    radius JOURNAL_RADIUS and the 45 degree countersink to PIVOT_MOUTH_R at the end face, run on past it [pivotBoreTool]."""
+    """One rotor end's revolved bore as an (r, z) section: the floor at u 15.85, a 0.5 round at the floor, the wall of
+    radius JOURNAL_RADIUS to the bore's edge at PIVOT_CONTACT_U and the 45 degree mouth to PIVOT_MOUTH_R at the end face,
+    run on past it [cutPivotBore]."""
     rr, r = PIVOT_FLOOR_ROUND, fc.JOURNAL_RADIUS
     end = fc.ROTOR_HALF_LENGTH
-    mouth = end - (PIVOT_MOUTH_R - r)  # where the countersink starts
     pts: list[Point] = [(0.0, PIVOT_BORE_FLOOR), (r - rr, PIVOT_BORE_FLOOR)]
     pts += fc.quarter_round(r - rr, PIVOT_BORE_FLOOR + rr, rr, -90, 0, 6)[1:]
-    pts += [(r, mouth), (PIVOT_MOUTH_R + 0.2, end + 0.2), (0.0, end + 0.2)]
+    pts += [(r, PIVOT_CONTACT_U), (PIVOT_MOUTH_R + 0.2, end + 0.2), (0.0, end + 0.2)]
     if sgn < 0:
         pts = [(q[0], -q[1]) for q in pts][::-1]
     return pts

@@ -7,7 +7,7 @@
 transform, created before the first body; each body is built in its container's component, because Fusion groups
 bodies only through components.
 # Every body of `bodies.ALL_SPECS` is built, and the count is checked against `bodies.EXPECTED_BODY_COUNT` (the
-gallery's 61).
+gallery's 78).
 """
 
 from __future__ import annotations

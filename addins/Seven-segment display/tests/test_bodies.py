@@ -17,10 +17,10 @@ def tree_for(spec=None, drop=(), extra=None):
 
 
 class LayoutTest(unittest.TestCase):
-    def test_the_gallery_has_75_bodies_and_the_add_in_builds_all_of_them(self):
+    def test_the_gallery_has_78_bodies_and_the_add_in_builds_all_of_them(self):
         self.assertEqual(len(bodies.ALL_BODY_NAMES), bodies.FULL_BODY_COUNT)
-        self.assertEqual(len(set(bodies.ALL_BODY_NAMES)), 75)
-        self.assertEqual(bodies.EXPECTED_BODY_COUNT, 75)
+        self.assertEqual(len(set(bodies.ALL_BODY_NAMES)), 78)
+        self.assertEqual(bodies.EXPECTED_BODY_COUNT, 78)
         self.assertEqual(bodies.BODY_NAMES, bodies.ALL_BODY_NAMES)
 
     def test_body_groups(self):
@@ -29,9 +29,10 @@ class LayoutTest(unittest.TestCase):
 
     def test_flag_and_clicker_bodies(self):
         later = {s.name: s.stage for s in bodies.ALL_SPECS if s.stage > 1}
-        self.assertEqual(sum(1 for v in later.values() if v == 2), 3 + 7 + 14 + 14)
+        self.assertEqual(sum(1 for v in later.values() if v == 2), 3 + 7 + 3 + 14 + 14)
         self.assertEqual(sum(1 for v in later.values() if v == 3), 5)
-        for name in ("Guide Plate", "Cradle Plate", "Top Plate", "Slider A", "Yellow Face G", "Black Body A"):
+        for name in ("Guide Plate", "Cradle Plate", "Top Plate", "Slider A", "Groove Pin D", "Yellow Face G",
+                     "Black Body A"):
             self.assertEqual(later[name], 2)
         for name in ("Hub", "Rotor", "Housing", "Button", "Spring"):
             self.assertEqual(later[name], 3)
@@ -44,7 +45,7 @@ class LayoutTest(unittest.TestCase):
     def test_container_names_of_the_gallery(self):
         names = {n.name for n in bodies.walk()}
         self.assertEqual(names, {"Frame", "Walls", "Plates", "Camshaft", "Shaft", "Cams", "Click Indexer", "Hub",
-                                 "Rotor", "Housing", "Button", "Spring", "Segment Sliders", "Flags", "Flag",
+                                 "Rotor", "Housing", "Button", "Spring", "Segment Sliders", "Groove Pins", "Flags", "Flag",
                                  "Yellow Face", "Black Body", "Pivot Blocks", "Bearings", "Bolts", "Nuts"})
         self.assertEqual(sum(1 for n in bodies.walk() if n.name == "Flag"), 7)
 
@@ -56,10 +57,17 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(counts["Frame/Plates"], 3)
         self.assertEqual(counts["Camshaft/Cams"], 7)
         self.assertEqual(counts["Segment Sliders"], 7)
+        self.assertEqual(counts["Groove Pins"], 3)
         self.assertEqual(counts["Pivot Blocks"], 14)
         self.assertEqual(counts["Bearings"], 2)
         self.assertEqual(counts["Bolts"], 10)
         self.assertEqual(counts["Nuts"], 10)
+
+    def test_groove_pins_follow_their_sliders(self):
+        names = list(bodies.ALL_BODY_NAMES)
+        self.assertEqual([n for n in names if n.startswith("Groove Pin")], ["Groove Pin A", "Groove Pin D", "Groove Pin G"])
+        for c in "ADG":
+            self.assertEqual(names.index(f"Groove Pin {c}"), names.index(f"Slider {c}") + 1)
 
     def test_site_names(self):
         self.assertEqual(bodies.site_index("Bolt T1"), 0)

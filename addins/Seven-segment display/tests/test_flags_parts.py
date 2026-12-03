@@ -35,16 +35,28 @@ class FakeFusion:
         self.chamfers, self.fillets, self.circles = [], [], []
         self.outer_loops = outer_loops
         self.copies = []
+        self.lofts, self.offset_sketches = [], []
 
     def new_sketch(self, comp, name):
         return name
 
     new_sketch_xz = new_sketch
 
+    def new_sketch_at(self, comp, z, name):
+        self.offset_sketches.append((name, z))
+        return name
+
     def draw_loop(self, sk, loop):
         pass
 
     draw_loop_xz = draw_loop
+
+    def draw_loop_at(self, sk, loop, z):
+        pass
+
+    def loft(self, ctx, profiles, what):
+        self.lofts.append((what, list(profiles)))
+        return FakeBody(what)
 
     def draw_circle(self, sk, center, radius):
         self.circles.append((sk, center, radius))
@@ -126,7 +138,8 @@ class FlagPartsTest(unittest.TestCase):
             self.intersects.append(what)
             return FakeBody(what)
 
-        with mock.patch.object(self.pf, "fusion", fake), mock.patch.object(self.pf, "_intersect", intersect), \
+        with mock.patch.object(self.pf, "fusion", fake), mock.patch.object(self.pf, "fcl", fake), \
+                mock.patch.object(self.pf, "_intersect", intersect), \
                 mock.patch.object(self.pf, "_stem_run_edges", lambda body, run, what: [object()] * len(run)):
             body = self.pf.build_flag_part(ctx, name)
         return body, fake
@@ -239,7 +252,7 @@ class FlagPartsTest(unittest.TestCase):
         self.assertIn("the copy's centre is at", str(cm.exception))
 
     def test_the_names_are_the_flag_bodies(self):
-        self.assertEqual(len(self.pf.FLAG_PART_NAMES), 38)
+        self.assertEqual(len(self.pf.FLAG_PART_NAMES), 41)
         self.assertEqual(set(self.pf.FLAG_PART_NAMES), {n for n, st in bodies.BODY_STAGE.items() if st == 2})
 
     def test_every_flag_body_has_a_builder(self):
@@ -290,15 +303,51 @@ class FlagPartsTest(unittest.TestCase):
         for s, c in enumerate("abcdefg"):
             name = f"Slider {c.upper()}"
             _, f = self.build(name, digit=2)
-            joins = 2 if c in "agd" else 3
+            # The tongue's buttress and cone, then the cone and the tongue, then the tongue and the body; b to f also
+            # join the blade extension first and the groove pin last.
+            joins = 3 if c in "agd" else 5
             self.assertEqual(len(f.joins), joins)
-            self.assertTrue(f.joins[-1].endswith("union groove pin"))
+            self.assertEqual(f.joins[-1].endswith("union groove pin"), c not in "agd")
+            self.assertIn(f"{name} tongue buttress and cone", f.joins)
+            self.assertEqual(f.lofts, [(f"{name} tongue buttress loft",
+                                        [f"{name} tongue buttress base", f"{name} tongue buttress top"])])
+            t = self.pf.fs.tongue_for(s)
+            self.assertEqual(f.offset_sketches, [(f"{name} tongue buttress base", t.ue),
+                                                 (f"{name} tongue buttress top", t.uj)])
             edges = 4 if c in "agd" else 8  # a, g, d: the four vertical edges; b, c, e, f: two runs of 3 and 1 per face
             self.assertEqual(f.chamfers, [(f"{name} stem chamfers", edges, 0.5, False)])
             lifted = [m for m in f.moves if m[0].endswith("lift")]
+            # A, g and d always rise by the groove pin's 0.214, and by 4.5 more where lit.
             self.assertEqual(len(lifted), 1 if c in "abdeg" else 0)
             if lifted:
-                self.assertEqual(lifted[0][1][0], (0.0, 0.0, 4.5))
+                want = 4.5 + (0.214 if c in "agd" else 0.0)
+                self.assertAlmostEqual(lifted[0][1][0][2], want)
+                self.assertEqual(lifted[0][1][0][:2], (0.0, 0.0))
+
+    def test_agd_slider_cuts_the_keyed_hole(self):
+        _, f = self.build("Slider A", digit=1)  # digit 1 leaves a unlit
+        self.assertEqual(f.cuts[-1], "Slider A cut groove pin hole")
+        self.assertIn(("Slider A groove pin hole round the floor", 4, 0.75), f.fillets)
+        hole = [m for m in f.moves if m[0] == "Slider A groove pin hole move"]
+        self.assertEqual(hole[0][1], self.pf.fs.groove_pin_hole_axes(0))
+        lifted = [m for m in f.moves if m[0].endswith("lift")]
+        self.assertAlmostEqual(lifted[0][1][0][2], 0.214)
+        _, f = self.build("Slider B", digit=1)
+        self.assertNotIn("Slider B cut groove pin hole", f.cuts)
+
+    def test_groove_pin(self):
+        for name, s, digit, z in (("Groove Pin A", 0, 2, 69.0 + 4.5), ("Groove Pin D", 3, 1, 69.0),
+                                  ("Groove Pin G", 6, 2, 69.0 + 4.5)):
+            _, f = self.build(name, digit=digit)
+            self.assertEqual(f.revolves, [f"{name} round_revolve", f"{name} wing envelope_revolve"])
+            self.assertEqual(self.intersects, [f"{name} wing taper"])
+            self.intersects.clear()
+            self.assertEqual(f.joins, [f"{name} round and wings"])
+            self.assertEqual(f.cuts, [])
+            o, ex, ey, ez = f.moves[-1][1]
+            self.assertAlmostEqual(o[2], z)
+            self.assertAlmostEqual(o[1], self.pf.fs.groove_pin_root(s))
+            self.assertEqual(ez, (0.0, 1.0, 0.0))
 
     def test_slider_with_a_missing_stem_edge_fails(self):
         fake = FakeFusion()

@@ -34,6 +34,23 @@ def _simple(pts):
     return True
 
 
+def _inside(poly, p, tol):
+    """True when p lies inside the polygon or within tol of its boundary."""
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        k = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)))
+        if math.hypot(a[0] + k * dx - p[0], a[1] + k * dy - p[1]) <= tol:
+            return True
+    hit = False
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]):
+            hit = not hit
+    return hit
+
+
 class CommonTest(unittest.TestCase):
     def test_rounded_loop_is_closed_and_removes_the_corner_area(self):
         loop = fc.rect_loop(0.0, 10.0, 0.0, 6.0, 1.0)
@@ -118,18 +135,21 @@ class RotorTest(unittest.TestCase):
         up, down = fr.pivot_bore_meridian(1.0), fr.pivot_bore_meridian(-1.0)
         self.assertEqual(sorted((r, -z) for r, z in down), sorted(up))
         self.assertTrue(_simple(up) and _simple(down))
-        self.assertEqual(up[0], (0.0, 16.2))
+        self.assertEqual(up[0], (0.0, 15.85))
         self.assertAlmostEqual(max(r for r, _ in up), fr.PIVOT_MOUTH_R + 0.2)
-        # The wall of radius 0.9 runs from the floor round (u 16.95) to the countersink, which starts at 17.88 and meets
-        # radius 1.395 at the end face 18.375.
-        self.assertIn((0.9, 16.95), [(round(r, 9), round(z, 9)) for r, z in up])
-        self.assertIn((0.9, round(18.375 - 0.495, 9)), [(round(r, 9), round(z, 9)) for r, z in up])
-        self.assertAlmostEqual(min(z for _, z in up), 16.2)
+        # The wall of radius 0.9 runs from the 0.5 floor round (u 16.35) to the bore's edge at u 18.033, where the 45
+        # degree mouth starts; it meets radius 1.242 at the end face 18.375.
+        self.assertIn((0.9, 16.35), [(round(r, 9), round(z, 9)) for r, z in up])
+        self.assertIn((0.9, round(fr.PIVOT_CONTACT_U, 9)), [(round(r, 9), round(z, 9)) for r, z in up])
+        self.assertAlmostEqual(fr.PIVOT_CONTACT_U, 18.033, places=3)
+        self.assertAlmostEqual(fr.PIVOT_MOUTH_R - 0.9, 18.375 - fr.PIVOT_CONTACT_U)
+        self.assertAlmostEqual(fr.PIVOT_MOUTH_R, 1.242, places=3)
+        self.assertAlmostEqual(min(z for _, z in up), 15.85)
 
     def test_pivot_roof_is_a_convex_gable_over_the_bore(self):
         pts, z0, length = fr.pivot_roof()
         self.assertTrue(_simple(pts))
-        self.assertEqual((z0, round(z0 + length, 9)), (16.2, 18.575))
+        self.assertEqual((z0, round(z0 + length, 9)), (15.85, 18.575))
         t = 0.9 / math.sqrt(2)
         self.assertAlmostEqual(pts[1][0], t)
         self.assertAlmostEqual(pts[1][1], t)
@@ -139,7 +159,7 @@ class RotorTest(unittest.TestCase):
         self.assertAlmostEqual(pts[2][0] - pts[3][0], 2 * (0.9 * math.sqrt(2) - 1.00))
         self.assertAlmostEqual(pts[2][0] - pts[3][0], 0.5456, places=3)
         lo, hi = fr.pivot_roof_axes(1.0), fr.pivot_roof_axes(-1.0)
-        self.assertEqual((lo[0][2], hi[0][2]), (16.2, -18.575))
+        self.assertEqual((lo[0][2], hi[0][2]), (15.85, -18.575))
         self.assertAlmostEqual(lo[3][2], 1.0)
 
     def test_pivot_roof_cut_is_the_roof_turned_in_its_plane(self):
@@ -180,13 +200,30 @@ class PivotTest(unittest.TestCase):
     def test_pin_meridian_is_simple_and_ends_at_the_tip(self):
         pts = fv.pin_meridian()
         self.assertTrue(_simple(pts))
-        self.assertEqual(pts[0], (0.0, 18.725))
-        self.assertAlmostEqual(min(z for _, z in pts), 16.75)
-        self.assertAlmostEqual(max(r for r, _ in pts), 1.05)
-        self.assertAlmostEqual(fc.JOURNAL_RADIUS - fv.PIVOT_PIN_RADIUS, 0.2)  # the bore leaves the Tight minimum
+        self.assertAlmostEqual(pts[0][1], 19.818 + 0.1, places=3)
+        self.assertAlmostEqual(min(z for _, z in pts), 16.05)  # the ball tip, 0.2 from the bore floor at 15.85
+        self.assertAlmostEqual(max(r for r, _ in pts), 2.1)  # the frustum's base, 0.1 inside the block
+        self.assertEqual(len(pts), 4 + 8)  # base, junction, the cone's end and the ball tip in 8 chords
+
+    def test_stepped_cone_numbers(self):
+        # The gallery's comments: the block face at u 19.818, 1.807 long; the junction at diameter 1.49; the cone at
+        # r 0.6699 at the bore's edge, 0.2301 inside the r 0.9 bore.
+        self.assertAlmostEqual(fv.PIVOT_BLOCK_FROM, 19.818, places=3)
+        self.assertAlmostEqual(fv.PIVOT_BLOCK_LONG, 1.807, places=3)
+        self.assertAlmostEqual(2 * fv.PIVOT_JUNCTION_R, 1.49, places=2)
+        self.assertAlmostEqual(fv.PIVOT_CONTACT_R, 0.6699, places=4)
+        self.assertAlmostEqual(fv.PIVOT_CLEAR, 0.2301, places=4)
+        self.assertAlmostEqual(fv.PIVOT_TANGENT_R, 0.4456, places=4)
+        # The frustum is 45 degrees: from the base on the block face to the junction, r falls as fast as u.
+        self.assertAlmostEqual(fv.PIVOT_BLOCK_FROM - fv.PIVOT_JUNCTION_U, fv.PIVOT_BASE_R - fv.PIVOT_JUNCTION_R)
+        # The cone is 8 degrees from the junction to the ball.
+        self.assertAlmostEqual((fv.PIVOT_JUNCTION_R - fv.PIVOT_TANGENT_R) / (fv.PIVOT_JUNCTION_U - fv.PIVOT_TANGENT_U),
+                               math.tan(math.radians(8)))
+        self.assertAlmostEqual(fv.PIVOT_CONE_SIN, math.sin(math.radians(8)))
+        self.assertAlmostEqual(fv.PIVOT_CONE_COS, math.cos(math.radians(8)))
 
     def test_block_and_pocket_dimensions(self):
-        for got, want in zip(fv.block_dims(), (2.4, 2.95, 2.95, 0.675, 18.625, 21.625)):
+        for got, want in zip(fv.block_dims(), (2.4, 2.95, 2.95, 0.675, fv.PIVOT_BLOCK_FROM, 21.625)):
             self.assertAlmostEqual(got, want)
         half, low, high, rad, u0, u1 = fv.pocket_dims()
         self.assertAlmostEqual(half, 2.45)
@@ -201,15 +238,15 @@ class PivotTest(unittest.TestCase):
 
     def test_rounded_prism_sections_start_the_plan_prism_one_before(self):
         (sec, sa, z1, len1), (plan, pa, z2, len2) = fv.rounded_prism_sections(*fv.block_dims())
-        self.assertAlmostEqual(z1, 18.625)
-        self.assertAlmostEqual(len1, 4.0)
+        self.assertAlmostEqual(z1, fv.PIVOT_BLOCK_FROM)
+        self.assertAlmostEqual(len1, fv.PIVOT_BLOCK_LONG + 1.0)
         self.assertEqual(z2, 0.0)
         self.assertAlmostEqual(len2, 7.9)
         self.assertTrue(loop_is_closed(sec) and loop_is_closed(plan))
         self.assertEqual(pa[3], (0.0, 1.0, 0.0))
         self.assertEqual(pa[0], (0.0, -3.95, 0.0))
         xs = [p[0] for p in loop_polygon(plan)]
-        self.assertAlmostEqual(min(xs), 17.625)
+        self.assertAlmostEqual(min(xs), fv.PIVOT_BLOCK_FROM - 1.0)
         self.assertAlmostEqual(max(xs), 21.625)
 
     def test_segment_axes_put_the_block_at_each_end(self):
@@ -225,9 +262,9 @@ class PivotTest(unittest.TestCase):
 
     def test_block_bounds(self):
         box = fv.block_bounds(6, 1.0)  # segment g, the +u end: u along +X
-        self.assertEqual(tuple(round(v, 9) for v in box), (16.75, -2.4, 121.05, 21.625, 2.4, 126.95))
+        self.assertEqual(tuple(round(v, 9) for v in box), (16.05, -2.4, 121.05, 21.625, 2.4, 126.95))
         box = fv.block_bounds(1, -1.0)  # segment b: u along +Y, s along -X, at (24.75, 24.75)
-        self.assertEqual(tuple(round(v, 9) for v in box), (22.35, 3.125, 121.05, 27.15, 8.0, 126.95))
+        self.assertEqual(tuple(round(v, 9) for v in box), (22.35, 3.125, 121.05, 27.15, 8.7, 126.95))
 
 
 class SliderTest(unittest.TestCase):
@@ -242,13 +279,50 @@ class SliderTest(unittest.TestCase):
     def test_tongue_hull_is_closed_and_simple(self):
         for s in SEGMENTS:
             t = fs.tongue_for(s)
-            loop = fs.tongue_outline(t.sl, t.sr, t.sc, t.zp)
+            loop = t.outline
             self.assertTrue(loop_is_closed(loop), s)
             poly = loop_polygon(loop)
             self.assertTrue(_simple(poly), s)
             self.assertGreater(polygon_area(poly), 0.0)
-            self.assertTrue(any(isinstance(c, Arc) for c in loop))
+            # Two inside rounds, two arcs of the end disc and the junction circle's arc.
+            self.assertEqual(sum(isinstance(c, Arc) for c in loop), 5)
             self.assertTrue(_simple(fs.tongue_cutter(t.ue, t.zp)), s)
+            # The end reaches the drive axis's junction circle: its top is CONE_JOIN_R above the drive axis.
+            self.assertAlmostEqual(max(z for _, z in poly), t.zp + fs.CONE_JOIN_R, places=3)
+            for frac in (0.0, fs.CONE_TAU):
+                hull = t.buttress_section(frac)
+                self.assertTrue(loop_is_closed(hull) and _simple(loop_polygon(hull)), (s, frac))
+                self.assertGreater(polygon_area(loop_polygon(hull)), 0.0)
+
+    def test_buttress_base_lies_inside_the_tongue_end(self):
+        # The loft's base on the tongue's end face is the hull of the end disc and the junction circle, which the
+        # tongue's outline holds: every sampled point of the base is inside the outline (in its plane's coordinates).
+        for s in SEGMENTS:
+            t = fs.tongue_for(s)
+            outline = loop_polygon(t.outline)
+            for p in loop_polygon(t.buttress_section(0.0))[::40]:
+                w, z = p if t.u_is_x else (p[1], p[0])
+                self.assertTrue(_inside(outline, (w, z), 1e-3), (s, p))  # 1e-3: the chords of the sampled arcs
+
+    def test_drive_cone_numbers(self):
+        # The gallery's comments: mouth section 0.809, junction 0.992, tip 0.409, length 4.15; the base centre 1.090
+        # toward the rotor axis and 1.556 below the drive axis.
+        self.assertAlmostEqual(fs.CONE_MOUTH_R, 0.809, places=3)
+        self.assertAlmostEqual(fs.CONE_JOIN_R, 0.992, places=3)
+        self.assertAlmostEqual(fs.CONE_TIP_R, 0.409, places=3)
+        self.assertAlmostEqual(fs.CONE_LENGTH, 4.15)
+        self.assertAlmostEqual(fs.CONE_OFFSET_W, 1.090, places=3)
+        self.assertAlmostEqual(fs.CONE_OFFSET_Z, -1.556, places=3)
+        pts = fs.drive_cone_meridian()
+        self.assertTrue(_simple(pts))
+        self.assertEqual(pts[1], (fs.CONE_JOIN_R, 0.0))
+        self.assertAlmostEqual(pts[-1][1], 4.15)
+        self.assertAlmostEqual(fr.SLOT_RADIUS, 1.15)  # the rotor's cone pocket: 0.95 plus the 0.20 fit
+        t = fs.tongue_for(0)  # a: the rotor axis lies toward -w
+        self.assertAlmostEqual(t.dc, t.sc - 1.0897952290669881)
+        t = fs.tongue_for(1)  # b: toward +w
+        self.assertAlmostEqual(t.dc, t.sc + 1.0897952290669881)
+        self.assertAlmostEqual(t.uj, t.ue + 1.25)
 
     def test_tongue_stations(self):
         self.assertEqual(fs.tongue_for(0).sc, station(0) + 2.25)
@@ -256,13 +330,50 @@ class SliderTest(unittest.TestCase):
         self.assertEqual((fs.tongue_for(4).sl, fs.tongue_for(4).sc), (-27.0, -27.0))
         self.assertAlmostEqual(fs.tongue_for(1).zp, 121.575)
         self.assertAlmostEqual(fs.tongue_for(4).zp, 121.625)
-        self.assertAlmostEqual(fs.tongue_for(0).hull_length, -2.85 + 5.6 + 5.25)
+        self.assertAlmostEqual(fs.tongue_for(0).zp, 121.375)  # a, g, d: the body is raised afterwards
+        self.assertAlmostEqual(fs.tongue_for(0).hull_length, -2.85 + 1.6 + 5.25)
 
     def test_pins(self):
-        self.assertTrue(_simple(fs.flag_pin_meridian()))
-        self.assertAlmostEqual(max(z for _, z in fs.flag_pin_meridian()), 5.5)
         self.assertTrue(_simple(fs.groove_pin_meridian()))
         self.assertAlmostEqual(max(s for _, s in fs.groove_pin_meridian()), 3.0)
+
+    def test_separate_groove_pin(self):
+        rnd = fs.groove_pin_round()
+        self.assertTrue(_simple(rnd))
+        self.assertEqual(max(z for _, z in rnd), 7.0)  # 4.0 inside the stem and the 3.0 working part
+        self.assertAlmostEqual(max(r for r, _ in rnd), 2.25)
+        env = fs.groove_pin_envelope()
+        self.assertTrue(_simple(env))
+        self.assertAlmostEqual(env[3][1], 3.9 - 0.35 / math.tan(math.radians(30)))
+        wings = fs.groove_pin_wings()
+        self.assertTrue(_simple(wings))
+        # Flats at |x| = 2.25 (the local y) and flanks |x| + |z| = 2.25 sqrt 2 - 0.1.
+        self.assertEqual(max(abs(y) for _, y in wings), 2.25)
+        for z, x in wings:
+            self.assertAlmostEqual(abs(x) + abs(z), 2.25 * math.sqrt(2) - 0.1)
+        for s in (0, 3, 6):
+            o, ex, ey, ez = fs.groove_pin_axes(s)
+            self.assertEqual((o[0], o[2]), (0.0, fs.SLIDER_PIN_Z))
+            self.assertAlmostEqual(o[1], station(s) + 2.7 - 4.0)
+            self.assertEqual(ez, (0.0, 1.0, 0.0))
+
+    def test_groove_pin_hole(self):
+        loop = fs.groove_pin_hole_loop()
+        self.assertTrue(loop_is_closed(loop))
+        poly = loop_polygon(loop)
+        self.assertTrue(_simple(poly))
+        rh = 2.45
+        # Two arcs of r 2.45 and four 45 degree V faces meeting at x = +-r sqrt 2 (the local y).
+        self.assertAlmostEqual(max(y for _, y in poly), rh * math.sqrt(2))
+        self.assertAlmostEqual(max(x for x, _ in poly), rh)
+        self.assertEqual(sum(isinstance(c, Arc) for c in loop), 2)
+        for s in (0, 3, 6):
+            o, _, _, ez = fs.groove_pin_hole_axes(s)
+            self.assertAlmostEqual(o[1], station(s) + 2.7 - 4.2)
+            self.assertAlmostEqual(o[2], fs.SLIDER_PIN_Z - 0.214)
+            self.assertEqual(ez, (0.0, 1.0, 0.0))
+        self.assertAlmostEqual(fs.GROOVE_PIN_HOLE_LENGTH, 5.2)
+        self.assertEqual(fc.raise_(0), 0.214)
 
     def test_blade_gable_sits_in_the_top_plate_blade_hole(self):
         for s in SEGMENTS:

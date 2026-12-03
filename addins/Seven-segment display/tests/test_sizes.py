@@ -26,7 +26,7 @@ RESIZED = {
     "CAM_THICKNESS": 3.8, "HUB_RADIUS": 5.0, "OFF_RADIUS": 16.5, "ON_RADIUS": 19.5, "GROOVE_DEPTH": 1.9,
     "RAMP_ROUND": 2.5, "PIN_RADIUS": 1.5, "STEM_THICKNESS": 3.6, "WALL_THICKNESS": 8.0, "WALL_HALF_WIDTH": 23.4,
     "CRADLE_FROM": 80.0, "ROTOR_HALF_WIDTH": 3.75, "ROTOR_HALF_LENGTH": 12.25, "PIN_OFFSET": 1.5,
-    "FLAG_PIN_RADIUS": 0.5, "REAR_COLLAR_RADIUS": 3.8, "SHAFT_CAM_RADIUS": 3.2, "SHAFT_CAM_FLAT": 2.7,
+    "REAR_COLLAR_RADIUS": 3.8, "SHAFT_CAM_RADIUS": 3.2, "SHAFT_CAM_FLAT": 2.7,
     "INSCRIPTION_WIDTH": 3.2, "INSCRIPTION_HEIGHT": 4.6, "INSCRIPTION_RADIUS": 14.0, "FRONT_INNER_Y": -49.5,
     "REAR_INNER_Y": 43.0, "GUIDE_FROM": 54.0, "GUIDE_THICK": 4.0, "RIB_HEIGHT": 4.0, "RIB_DEPTH": 10.0,
     "RIB_INNER": 16.4, "SHAFT_FLAT_HALF": 4.0, "SHAFT_FLAT_REACH": 8.0,
@@ -92,7 +92,9 @@ class ResizedTest(unittest.TestCase):
         self.assertAlmostEqual(k.PIN_LENGTH - k.GROOVE_DEPTH, 0.15)  # the groove depth plus a 0.15 end gap
         self.assertAlmostEqual(k.CAM_BORE_RADIUS - k.SHAFT_CAM_RADIUS, 0.05)
         self.assertAlmostEqual(k.STATION_FACE - k.STEM_THICKNESS / 2, 0.55)
-        self.assertAlmostEqual(k.JOURNAL_RADIUS - k.PIVOT_PIN_RADIUS, 0.2)
+        self.assertAlmostEqual(fv.PIVOT_TIGHT * fv.PIVOT_CONE_COS, 0.2)  # 0.2 normal to the pivot cone at its tight end
+        self.assertAlmostEqual(fr.SLOT_RADIUS - fs.CONE_INSERT_R, 0.2)  # the cone pocket's fit
+        self.assertAlmostEqual(fs.GROOVE_PIN_CLEARANCE, 0.2)  # the separate groove pin in its hole
         self.assertAlmostEqual(fp.PEG_HOLE - fp.PEG_RADIUS, 0.05)
         self.assertAlmostEqual(fp.BORE_RADIUS - (4.875 * math.sqrt(2) + 0.75), 0.45, delta=0.001)  # swept 7.644 + 0.45
         # The guide slot is the stem's section plus the Tight fit; the cradle passage is the slider plus a Loose fit.
@@ -159,10 +161,9 @@ class SizedPartsTest(unittest.TestCase):
         self.assertAlmostEqual(fs.SLIDER_HEAD_TOP, 109.3)
         self.assertAlmostEqual(fs.BLADE_RIDGE_Z, 125.425)
         self.assertAlmostEqual(fs.BLADE_SHOULDER_Z, 124.525)
-        self.assertAlmostEqual(fs.TONGUE_HULL_R - fs.FLAG_PIN_RADIUS, 0.1)
         self.assertAlmostEqual(fr.NOTCH_FLOOR, k.ROTOR_HALF_WIDTH - 0.8)  # the 0.8 shell is a print limit
-        self.assertAlmostEqual(fr.SLOT_RADIUS - fs.FLAG_PIN_RADIUS, 0.2)
-        self.assertAlmostEqual(fv.PIVOT_BLOCK_FROM - k.ROTOR_HALF_LENGTH, 0.25)
+        self.assertAlmostEqual(fv.PIVOT_WALL - k.ROTOR_HALF_LENGTH, 0.25)
+        self.assertAlmostEqual(fv.PIVOT_OUTER, 21.625)
         self.assertAlmostEqual(fv.PIVOT_POCKET_HALF - fv.PIVOT_BLOCK_SIDE / 2, 0.05)
         # The block is as high as the cradle leaves it: 1.0 of cradle under the pocket, 0.05 of press.
         self.assertAlmostEqual(fv.PIVOT_BLOCK_HIGH, 5.9)
@@ -172,8 +173,8 @@ class SizedPartsTest(unittest.TestCase):
         _close(self, fr.notches(1), [(-14.1, -6.0, -1.5), (2.4, 10.5, 15.0)])
         for name, want in (("NOTCH_FLOOR", 4.825), ("YELLOW_HALF_WIDTH", 4.825), ("YELLOW_TIP_K", 19.825),
                            ("YELLOW_TIP_END", 17.4), ("ROTOR_SQUARE_HALF", 15.0), ("ROTOR_TIP_B", 18.525),
-                           ("ROTOR_FLAT", -3.45), ("SLOT_START", 1.5), ("SLOT_END", 4.05), ("SLOT_RADIUS", 0.95),
-                           ("PIVOT_BORE_FLOOR", 16.2), ("PIVOT_MOUTH_R", 1.395)):
+                           ("ROTOR_FLAT", -3.45), ("SLOT_START", 1.5), ("SLOT_END", 4.05), ("SLOT_RADIUS", 1.15),
+                           ("PIVOT_BORE_FLOOR", 15.85), ("PIVOT_FLOOR_ROUND", 0.5)):
             self.assertAlmostEqual(getattr(fr, name), want, places=9, msg=name)
 
     def test_plate_numbers(self):
@@ -209,7 +210,7 @@ class SizedPartsTest(unittest.TestCase):
         self.assertAlmostEqual(fs.TONGUE_ROOT_R, 1.05)
         self.assertAlmostEqual(fs.TONGUE_FOOT, 1.2)
         t = fs.tongue_for(0)
-        loop = fs.tongue_outline(t.sl, t.sr, t.sc, t.zp)
+        loop = t.outline
         zh, zc = fs.SLIDER_HEAD_TOP, fs.SLIDER_HEAD_TOP + 1.05 - fs.TONGUE_ROOT_DIP
         first = loop[0].start
         self.assertAlmostEqual(first[0], t.sr + 1.2)
@@ -218,10 +219,13 @@ class SizedPartsTest(unittest.TestCase):
         self.assertTrue(any(abs(p[0] - t.sr) < 1e-9 and abs(p[1] - zc) < 1e-9 for p in ends))  # the root's top end
         self.assertAlmostEqual(min(p[1] for p in ends), zh - 1.2)
         cutter = fs.tongue_cutter(t.ue, t.zp)
-        self.assertAlmostEqual(cutter[-1][0], t.ue + 5.8)  # the pin's 5.4 plus 0.4
+        self.assertAlmostEqual(cutter[-1][0], t.ue + 2.0)
         self.assertAlmostEqual(cutter[-3][0], t.ue + 1.2)
-        self.assertAlmostEqual(cutter[0][1], t.zp + 2.25)
-        self.assertAlmostEqual(t.hull_length, t.ue + 5.6 - t.ua)
+        self.assertAlmostEqual(cutter[0][1], t.zp + 4.5)
+        self.assertAlmostEqual(t.hull_length, t.ue + 1.6 - t.ua)
+        # The cutter spans the tongue's strip and its end disc, 2.25 beyond each.
+        self.assertAlmostEqual(t.cutter_at, min(t.sl, t.dc - 2.1) - 2.25)
+        self.assertAlmostEqual(t.cutter_at + t.cutter_length, max(t.sr, t.dc + 2.1) + 2.25)
 
     def test_derived_sites_and_ramps(self):
         dm = derive(default_params())

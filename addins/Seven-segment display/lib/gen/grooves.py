@@ -166,7 +166,8 @@ def letter_loops(segment: int) -> list[list[Pt]]:
             if not inside(i - 1, j):
                 nxt[(i, j + 1)] = (i, j)
     loops: list[list[Pt]] = []
-    for start in sorted(nxt):
+    # Walk the loops from their lattice points in the gallery's fixed order: by row j, then column i.
+    for start in sorted(nxt, key=lambda q: (q[1], q[0])):
         if start not in nxt:
             continue
         path: list[tuple[int, int]] = []

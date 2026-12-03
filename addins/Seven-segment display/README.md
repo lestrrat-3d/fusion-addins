@@ -2,17 +2,18 @@
 
 A Fusion add-in that rebuilds the decad-gallery model `sevensegment`: a printed, mechanical digit 0 to 9. Seven rotors
 with a yellow face and a black body turn in windows of a top plate, each on two printed pivot blocks, driven by seven
-cams on a camshaft that a push-button click indexer steps from digit to digit. The build has 75 bodies. The dialog
+cams on a camshaft that a push-button click indexer steps from digit to digit. The build has 78 bodies. The dialog
 takes the `Digit` the display is built showing (0 to 9, default 2) and has the two optional selections `Origin point`
 and `Axis direction` that place it, and the check box `Tilt flags to show the digit` (off: the flags are in their
 print orientation, yellow face on the bed at +Z). Bodies are grouped the way the gallery groups them: the `Seven-segment display`
-component holds the sub-components `Frame`, `Camshaft`, `Click Indexer`, `Segment Sliders`, `Flags` and `Pivot Blocks`,
+component holds the sub-components `Frame`, `Camshaft`, `Click Indexer`, `Segment Sliders`, `Groove Pins`, `Flags` and
+`Pivot Blocks`,
 and each body sits in the sub-component of its container. The sizes are the gallery's, written in mm in
 `lib/gen/constants.py` (1.5 times the earlier builds); the dialog has no scale input.
 
 ## Gallery revision
 
-Gallery revision: cbbb2ca062d31dfe662fe7963f8a7c536b89a7b2 (`GALLERY_REVISION` in `config.py`)
+Gallery revision: 63769a5c8ac4e261b91ee4cfb66a587226af0c4f (`GALLERY_REVISION` in `config.py`)
 
 The add-in translates decad-gallery at this commit: `models/sevensegment` and the models it builds from, which it
 reuses as its own copies of their fasteners and bearings (`models/m2bolt`, `models/m2nut` and `models/ballbearing`).
@@ -30,7 +31,7 @@ the earlier builds, with the fits and the purchased hardware unchanged. They nee
 
 ## Build checks
 
-After each build the add-in checks that every one of the 75 bodies is a solid, and compares the bounding box of the
+After each build the add-in checks that every one of the 78 bodies is a solid, and compares the bounding box of the
 frame bodies, the camshaft bodies, the hub and the 14 pivot blocks with the expected values from `lib/gen/`. It also checks that the
 component tree has the containers with the right bodies, which stands in for the gallery's `VerifyContainers`.
 
