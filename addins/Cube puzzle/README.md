@@ -23,23 +23,24 @@ See [../../README.md](../../README.md).
 From the `fusion-addins` root, run `python3 -m unittest discover -s "addins/Cube puzzle/tests"`. The tests cover the
 pure geometry package `lib/gen/` (inputs, rules and messages, derived values of the gallery's representative cases,
 junction end points, rotation tables, pocket poses, sketch profiles, body and container lists, expected values) and,
-with Fusion mocked, the glue imports, the dialog, the edge searches, each part's steps and fallbacks, the build order
-and the build checks. They need no Fusion.
+with Fusion mocked, the glue imports, the dialog, the edge searches, each part's steps and fallbacks, the build order,
+the copy and move matrices and the build checks. They need no Fusion.
 
 ## Build checks
 
-This version builds the canonical tile, corner, edge and center only. After the build the add-in compares each body
-with the expected values from `lib/gen/`: volume at the default inputs (the gallery's regression pins), bounding box
-and point probes. At the default rounds it also compares each raw block, right after its rounds, with the gallery's
-raw block volume. Then it counts the bodies and reads the component tree back, which stands in for the gallery's
-`VerifyContainers`; both fail while the copies and the core are missing.
+This version builds the 26 pieces, the 54 tiles and the six sleeve, bolt and nut stacks, but not the core. After the
+build the add-in compares each body with the expected values from `lib/gen/`: volume at the default inputs (the
+gallery's regression pins), bounding box and point probes. At the default rounds it also compares each raw block,
+right after its rounds, with the gallery's raw block volume. Then it counts the bodies and reads the component tree
+back, which stands in for the gallery's `VerifyContainers`; both fail while the core is missing. A copy whose centre
+of mass lands off its place stops the build with an `error` line.
 
 Text Commands shows only these lines: `cubepuzzle fingerprint <64 hex>` and `cubepuzzle gallery <40 hex>` when the
 add-in starts, one `summary` line with `bodies`, `expected`, `pass`, `fail` and `seconds` after a build, a `fallback`
-line when Fusion refuses a junction round (the junction stays sharp) or a raw block's inner round (the block is rebuilt
-with sharp plan corners), and an `error` line when a step fails. A failed check adds one line with `result=FAIL`
-(`volume`, `body`, `bounds`, `probes`, `probe`, `count`, `containers` or `container`); a passing check adds nothing. A
-`cut` line with `result=FAIL` means a cut removed no material. The add-in writes no log file.
+line when Fusion refuses a junction round (the junction stays sharp) or a raw block's inner round (the block is
+rebuilt with sharp plan corners), and an `error` line when a step fails. A failed check adds one line with
+`result=FAIL` (`volume`, `body`, `bounds`, `probes`, `probe`, `count`, `containers` or `container`); a passing check
+adds nothing. A `cut` line with `result=FAIL` means a cut removed no material. The add-in writes no log file.
 
 ## License
 

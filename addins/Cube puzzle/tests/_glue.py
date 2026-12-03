@@ -8,6 +8,7 @@ import sys
 from unittest import mock
 
 import _support
+from gen import frames
 
 PKG = "Cube puzzle.commands.cubepuzzle"
 
@@ -32,10 +33,11 @@ def load(name: str, adsk: mock.MagicMock | None = None):
 
 
 class Body:
-    def __init__(self, what):
+    def __init__(self, what, centre=(0.0, 0.0, 0.0)):
         self.what = what
         self.name = ""
         self.isSolid = True
+        self.centre = centre
 
 
 class Feat:
@@ -76,12 +78,12 @@ class RecordingFusion:
         self._rec("extrude", what, z, length)
         return Feat(Body(what))
 
-    def prism(self, ctx, loop, z, length, what):
-        self._rec("prism", what, z, length)
+    def prism(self, ctx, loop, z, length, what, holes=()):
+        self._rec("prism", what, z, length, len(holes))
         return Body(what)
 
     def revolve(self, ctx, plane, loop, what):
-        self._rec("revolve", what, plane)
+        self._rec("revolve", what, plane, loop)
         return Body(what)
 
     def cut_revolve(self, ctx, plane, loop, target, what):
@@ -115,11 +117,23 @@ class RecordingFusion:
 
     def move(self, ctx, body, axes, what):
         self._rec("move", what, axes)
+        body.centre = frames.apply(axes, body.centre)
         return body
 
     def copy_body(self, ctx, body, what):
         self._rec("copy", what)
-        return Body(what)
+        return Body(what, body.centre)
+
+    def centre_mm(self, body):
+        return body.centre
+
+    def cut_extrude(self, ctx, loop, target, z, length, what):
+        self._rec("cut_extrude", what, z, length)
+        return target
+
+    def circular_edges_at(self, body, radius, z):
+        self._rec("circles", "circular edges", radius, z)
+        return [object()]
 
     def edges_matching(self, body, sels, what):
         self._rec("edges", what, len(sels))
