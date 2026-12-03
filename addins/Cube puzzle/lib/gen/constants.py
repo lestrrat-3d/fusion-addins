@@ -42,6 +42,7 @@ J1_MAX_INNER_ROUND = 5.08  # J1 round box: largest InnerRound; above it J1 stays
 J1_MAX_RADIAL_CLEARANCE = 0.54  # J1 round box: largest RadialClearance; above it J1 stays sharp
 LOBE_ROOT_ROUND = 0.5  # J2 blend radius: edge slab face to the Ru lobe underside
 LOBE_ROOT_ROUND_WIDE = 0.55  # J2 blend radius where LOBE_ROOT_ROUND would end at the arm corner (MAX)
+ARM_ROOT_ROUND = 0.8  # J3 blend radius: edge neck face to the Rout arm top
 
 # params.go, unexported
 LOBE_TIE_MARGIN = 0.05  # least distance the J2 round ends past the arm corner

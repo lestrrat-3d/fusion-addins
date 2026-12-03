@@ -35,6 +35,21 @@ class JunctionsTest(unittest.TestCase):
         for a, b in ends:
             self.assertAlmostEqual(math.dist(a, (0, 0, 0)), 23.5, places=9)
 
+    def test_j3_at_defaults(self):
+        # steps.md edge step 6: P(-w, l) to P(-e, -LayerInner) to P(e, -LayerInner) to P(w, l) on Rout, per neck.
+        ends = junctions.j3_ends(P.inner_round, DM.tongue_half_width, DM.rout)
+        self.assertEqual(len(ends), 6)
+        close(self, ends[0][0], (-4.55, -9.7590, -20.3804), 4)
+        close(self, ends[1][0], (-4.25, -9.75, -20.4494), 4)
+        close(self, ends[2][1], (4.55, -9.7590, -20.3804), 4)
+        close(self, ends[5][1], (4.55, -20.3804, -9.7590), 4)
+        for chain in (ends[:3], ends[3:]):
+            for (_, end), (start, _) in zip(chain, chain[1:]):
+                self.assertEqual(end, start)  # one open chain per neck face
+        for a, b in ends:
+            for pt in (a, b):
+                self.assertAlmostEqual(math.dist(pt, (0, 0, 0)), DM.rout, places=9)
+
 
 class PlacementTest(unittest.TestCase):
     def test_tables_hit_their_targets(self):
