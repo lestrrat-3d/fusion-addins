@@ -2,6 +2,7 @@
 
 import types
 import unittest
+from unittest import mock
 
 import _glue
 from gen import frames
@@ -174,9 +175,34 @@ class FusionTest(unittest.TestCase):
             self.f.edges_matching(self.body([a]), [line_at((0, 0, 0.01), (1, 0, 0))], "t")
 
     def test_move_skips_identity(self):
-        ctx = types.SimpleNamespace(comp=None)
+        ctx = types.SimpleNamespace(comp=None, placement_axes=frames.IDENTITY)
         body = object()
         self.assertIs(self.f.move(ctx, body, frames.IDENTITY, "m"), body)
+
+    def test_move_is_conjugated_by_the_placement(self):
+        from gen.params import frame_axes, placement_frame
+        given = []
+        comp = mock.MagicMock()
+        comp.features.moveFeatures.createInput2.return_value.defineAsFreeMove = lambda m: given.append(m) or True
+        turn = frames.rotation((0.0, 1.0, 0.0), 180.0)
+        self.f._matrix = lambda axes: axes
+        for w in (frames.IDENTITY, frame_axes(placement_frame((0.0, 0.0, 48.0), (1.0, 1.0, 0.0)))):
+            given.clear()
+            self.f.move(types.SimpleNamespace(comp=comp, placement_axes=w), object(), turn, "m")
+            self.assertEqual(given, [frames.conjugate(turn, w)])
+        # With no placement the matrix is the move itself.
+        self.assertEqual(frames.conjugate(turn, frames.IDENTITY), turn)
+
+    def test_new_component_transform(self):
+        from gen.params import frame_axes, placement_frame
+        parent = mock.MagicMock()
+        self.f._matrix = lambda axes: axes
+        self.f.new_component(parent, "Corners")
+        parent.occurrences.addNewComponent.assert_called_once_with(frames.IDENTITY)
+        w = frame_axes(placement_frame((1.0, 2.0, 3.0), (0.0, 0.0, -1.0)))
+        parent.reset_mock()
+        self.assertIs(self.f.new_component(parent, "Cube puzzle", w), parent.occurrences.addNewComponent.return_value)
+        parent.occurrences.addNewComponent.assert_called_once_with(w)
 
 
 if __name__ == "__main__":

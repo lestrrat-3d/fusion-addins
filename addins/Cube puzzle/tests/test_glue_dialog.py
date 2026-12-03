@@ -1,3 +1,4 @@
+import dataclasses
 import importlib
 import sys
 import types
@@ -23,12 +24,32 @@ class _Drop:
         self.selectedItem = types.SimpleNamespace(name=label) if label else None
 
 
+class _Sel:
+    """A selection input: `entity` is the one selected entity, None for an empty input."""
+
+    def __init__(self, input_id, entity=None):
+        self.id = input_id
+        self.entity = entity
+        self.selectionCount = 0 if entity is None else 1
+        self.hasFocus = False
+
+    def selection(self, i):
+        return types.SimpleNamespace(entity=self.entity)
+
+
 class _Recorder:
     """Records the add* calls of CommandInputs."""
 
     def __init__(self):
         self.calls = []
         self.items = []
+        self.selections = {}
+
+    def addSelectionInput(self, input_id, label, prompt):
+        self.calls.append(("selection", input_id, label))
+        sel = mock.MagicMock()
+        self.selections[input_id] = sel
+        return sel
 
     def addDropDownCommandInput(self, input_id, label, style):
         self.calls.append(("drop", input_id, label))
@@ -49,6 +70,7 @@ class DialogTest(unittest.TestCase):
         adsk = mock.MagicMock()
         adsk.core.ValueCommandInput.cast = lambda x: x
         adsk.core.DropDownCommandInput.cast = lambda x: x
+        adsk.core.SelectionCommandInput.cast = lambda x: x
         fakes = {"adsk": adsk, "adsk.core": adsk.core, "adsk.fusion": adsk.fusion}
         with mock.patch.dict(sys.modules, fakes), mock.patch.object(sys, "path", [_ADDINS] + sys.path):
             return importlib.import_module("Cube puzzle.commands.cubepuzzle.dialog")
@@ -59,17 +81,25 @@ class DialogTest(unittest.TestCase):
         # Fusion hands back centimeters for lengths.
         items = {s.id: _Input(s.id, overrides.get(s.id, s.default) / 10.0) for s in INPUT_SPECS}
         items["core"] = _Drop(core)
+        items["placement_origin"] = _Sel("placement_origin")
+        items["placement_axis"] = _Sel("placement_axis")
         return types.SimpleNamespace(itemById=lambda i: items.get(i)), items
 
     def test_inputs_in_gallery_order(self):
         dialog = self._dialog()
         rec = _Recorder()
         dialog.add_inputs(rec, "Build: 0123456789ab")
+        # The placement selections come first, as in the other add-ins, then the gallery's inputs in its order.
         self.assertEqual([c[2] for c in rec.calls], [
-            "Core", "Radial clearance", "Side clearance", "Face round", "Inner round", "Center inner round",
+            "Origin point", "Axis direction", "Core", "Radial clearance", "Side clearance", "Face round", "Inner round", "Center inner round",
             "Center radial gap", "Center axial gap", "Tile bead", "", "Build: 0123456789ab",
         ])
         self.assertEqual(rec.items, [("Sphere (K)", True), ("Spider (S)", False)])
+        self.assertEqual([c[1] for c in rec.calls[:2]], list(dialog.PLACEMENT_IDS))
+        # Both selections are optional and take at most one entity; the origin has the focus first.
+        for sel in rec.selections.values():
+            sel.setSelectionLimits.assert_called_once_with(0, 1)
+        self.assertIs(rec.selections[dialog.ORIGIN_ID].hasFocus, True)
 
     def test_defaults_give_default_params(self):
         dialog = self._dialog()
@@ -100,9 +130,90 @@ class DialogTest(unittest.TestCase):
         items["tile_bead"].isValidExpression = False
         self.assertEqual(dialog.read_params(inputs), (None, "Tile bead: invalid value"))
 
+    def test_placement_is_read_into_params(self):
+        dialog = self._dialog()
+        inputs, items = self._inputs()
+        items["placement_origin"] = _Sel("placement_origin", "point")
+        items["placement_axis"] = _Sel("placement_axis", "axis")
+        with mock.patch.object(dialog, "origin_from_entity", lambda e: (10.0, 20.0, 30.0)), \
+                mock.patch.object(dialog, "axis_from_entity", lambda e: (1.0, 0.0, 0.0)):
+            p, err = dialog.read_params(inputs)
+        self.assertEqual(err, "")
+        from gen.params import placement_frame
+        self.assertEqual(p.placement, placement_frame((10.0, 20.0, 30.0), (1.0, 0.0, 0.0)))
+        self.assertEqual(dataclasses.replace(p, placement=None), default_params())
+
+    def test_origin_only_and_axis_only(self):
+        from gen.params import placement_frame
+        dialog = self._dialog()
+        inputs, items = self._inputs()
+        items["placement_origin"] = _Sel("placement_origin", "point")
+        with mock.patch.object(dialog, "origin_from_entity", lambda e: (0.0, 0.0, 48.0)):
+            self.assertEqual(dialog.read_params(inputs)[0].placement, placement_frame((0.0, 0.0, 48.0), None))
+        inputs, items = self._inputs()
+        items["placement_axis"] = _Sel("placement_axis", "axis")
+        with mock.patch.object(dialog, "axis_from_entity", lambda e: (0.0, -1.0, 0.0)):
+            self.assertEqual(dialog.read_params(inputs)[0].placement, placement_frame(None, (0.0, -1.0, 0.0)))
+
+    def test_placement_messages(self):
+        dialog = self._dialog()
+        inputs, items = self._inputs()
+        items["placement_axis"] = _Sel("placement_axis", "axis")
+        with mock.patch.object(dialog, "axis_from_entity", lambda e: (0.0, 0.0, 0.0)):
+            self.assertEqual(dialog.read_params(inputs), (None, "placement axis must be a nonzero direction"))
+        with mock.patch.object(dialog, "axis_from_entity",
+                               side_effect=ValueError("axis direction: the selected face is not planar")):
+            self.assertEqual(dialog.read_params(inputs), (None, "axis direction: the selected face is not planar"))
+
     def test_no_core_chosen(self):
         dialog = self._dialog()
         self.assertEqual(dialog.read_params(self._inputs(core="")[0]), (None, "Core: choose a core"))
+
+
+class PlacementFocusTest(unittest.TestCase):
+    """The placement selections hand the focus on, in dialog order, with adsk mocked."""
+
+    def _dialog(self):
+        adsk = mock.MagicMock()
+        adsk.core.SelectionCommandInput.cast = lambda x: x
+        fakes = {"adsk": adsk, "adsk.core": adsk.core, "adsk.fusion": adsk.fusion}
+        with mock.patch.dict(sys.modules, fakes), mock.patch.object(sys, "path", [_ADDINS] + sys.path):
+            return importlib.import_module("Cube puzzle.commands.cubepuzzle.dialog")
+
+    def _inputs(self, dialog, picked=(None, None)):
+        sels = {i: _Sel(i, e) for i, e in zip(dialog.PLACEMENT_IDS, picked)}
+        return sels, types.SimpleNamespace(itemById=lambda i: sels.get(i))
+
+    def test_origin_selected_moves_focus_to_axis(self):
+        dialog = self._dialog()
+        sels, inputs = self._inputs(dialog, ("point", None))
+        dialog.advance_placement_focus(inputs, sels[dialog.ORIGIN_ID])
+        self.assertTrue(sels[dialog.AXIS_ID].hasFocus)
+        self.assertFalse(sels[dialog.ORIGIN_ID].hasFocus)
+
+    def test_cleared_origin_keeps_focus(self):
+        dialog = self._dialog()
+        sels, inputs = self._inputs(dialog)
+        dialog.advance_placement_focus(inputs, sels[dialog.ORIGIN_ID])
+        self.assertFalse(sels[dialog.AXIS_ID].hasFocus)
+
+    def test_last_selection_moves_nothing(self):
+        dialog = self._dialog()
+        sels, inputs = self._inputs(dialog, ("point", "axis"))
+        dialog.advance_placement_focus(inputs, sels[dialog.AXIS_ID])
+        self.assertFalse(sels[dialog.ORIGIN_ID].hasFocus)
+        self.assertFalse(sels[dialog.AXIS_ID].hasFocus)
+
+    def test_other_input_moves_nothing(self):
+        dialog = self._dialog()
+        sels, inputs = self._inputs(dialog, ("point", "axis"))
+        dialog.advance_placement_focus(inputs, _Input("face_round", 0.3))
+        dialog.advance_placement_focus(inputs, None)
+        self.assertFalse(any(s.hasFocus for s in sels.values()))
+
+    def test_placement_ids_are_in_dialog_order(self):
+        dialog = self._dialog()
+        self.assertEqual(dialog.PLACEMENT_IDS, (dialog.ORIGIN_ID, dialog.AXIS_ID))
 
 
 if __name__ == "__main__":

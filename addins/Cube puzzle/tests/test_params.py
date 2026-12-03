@@ -6,7 +6,8 @@ from unittest import mock
 import _support  # noqa: F401
 from gen import placement
 from gen import validate as validate_mod
-from gen.params import CORE_SPHERE, CORE_SPIDER, Params, core_name, default_params
+from gen import frames
+from gen.params import CORE_SPHERE, CORE_SPIDER, Frame, Params, core_name, default_params, frame_axes, placement_frame
 from gen.validate import ValidationError, derive, pocket_margin, validate
 
 DEF = default_params()
@@ -155,6 +156,77 @@ class DeriveMessageTest(unittest.TestCase):
     def test_core_name(self):
         self.assertEqual((core_name(CORE_SPHERE), core_name(CORE_SPIDER), core_name(5)),
                          ("sphere", "spider", "CoreKind(5)"))
+
+
+
+class PlacementTest(unittest.TestCase):
+    """The placement frame from the dialog's two optional selections [the other add-ins' placement_frame]."""
+
+    def test_default_has_no_placement(self):
+        self.assertIsNone(DEF.placement)
+        self.assertIsNone(placement_frame(None, None))
+
+    def test_plus_z_at_the_origin_is_the_identity(self):
+        self.assertEqual(frame_axes(placement_frame((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))), frames.IDENTITY)
+        self.assertEqual(frame_axes(placement_frame((0.0, 0.0, 0.0), None)), frames.IDENTITY)
+
+    def test_origin_is_the_cube_center_and_axis_its_plus_z(self):
+        for axis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -3.0), (1.0, 2.0, 2.0)):
+            w = frame_axes(placement_frame((5.0, -6.0, 7.0), axis))
+            self.assertEqual(frames.apply(w, (0.0, 0.0, 0.0)), (5.0, -6.0, 7.0))
+            n = frames.norm(axis)
+            for got, want in zip(w[3], axis):
+                self.assertAlmostEqual(got, want / n, places=12)
+            # Right-handed and orthonormal.
+            for got, want in zip(frames.cross(w[1], w[2]), w[3]):
+                self.assertAlmostEqual(got, want, places=12)
+
+    def test_axis_only_keeps_the_origin(self):
+        w = frame_axes(placement_frame(None, (0.0, -1.0, 0.0)))
+        self.assertEqual(w[0], (0.0, 0.0, 0.0))
+
+    def test_bad_selections(self):
+        with self.assertRaises(ValueError) as cm:
+            placement_frame(None, (0.0, 0.0, 0.0))
+        self.assertEqual(str(cm.exception), "placement axis must be a nonzero direction")
+        with self.assertRaises(ValueError) as cm:
+            placement_frame((math.inf, 0.0, 0.0), None)
+        self.assertEqual(str(cm.exception), "placement origin must be a finite point")
+
+    def test_placement_message(self):
+        bad = Frame(u=(1.0, 0.0, 0.0), v=(2.0, 0.0, 0.0))
+        with self.assertRaises(ValidationError) as cm:
+            validate(dataclasses.replace(DEF, placement=bad))
+        self.assertEqual(str(cm.exception), "cubepuzzle: invalid placement frame")
+        # The gallery's inputs are checked first.
+        with self.assertRaises(ValidationError) as cm:
+            validate(dataclasses.replace(DEF, face_round=9.0, placement=bad))
+        self.assertIn("FaceRound", str(cm.exception))
+
+    def test_placement_does_not_change_the_dimensions(self):
+        placed = dataclasses.replace(DEF, placement=placement_frame((1.0, 2.0, 3.0), (1.0, 1.0, 0.0)))
+        self.assertEqual(derive(placed), derive(DEF))
+
+    def test_conjugate_undoes_the_assembly_frame(self):
+        # Fusion turns a transform G given for a body into W^-1 G W (knowledge/sketch-and-features.md "Move body");
+        # conjugating first must give back the move, for every site move of the build.
+        w = frame_axes(placement_frame((0.0, 0.0, 48.0), (1.0, 2.0, 2.0)))
+        dm = derive(DEF)
+        moves = [s.bolt_axes() for s in dm.center_sites + dm.joint_sites]
+        moves += [placement.rotation_axes(r) for r in placement.CORNER_ROTATIONS]
+        for move in moves:
+            applied = frames.compose(frames.compose(frames.inverse(w), frames.conjugate(move, w)), w)
+            for got, want in zip(applied, move):
+                for g, x in zip(got, want):
+                    self.assertAlmostEqual(g, x, places=9)
+
+    def test_a_turned_move_is_displaced_without_the_conjugation(self):
+        # knowledge/sketch-and-features.md: a move that turns the body comes out displaced by (R - I) times the
+        # placement's translation (a body turned 180 degrees, placed at z = 48: 96 mm low).
+        w = frame_axes(placement_frame((0.0, 0.0, 48.0), (0.0, 0.0, 1.0)))
+        turn = frames.rotation((0.0, 1.0, 0.0), 180.0)
+        naive = frames.compose(frames.compose(frames.inverse(w), turn), w)
+        self.assertEqual(naive[0], (0.0, 0.0, -96.0))
 
 
 if __name__ == "__main__":

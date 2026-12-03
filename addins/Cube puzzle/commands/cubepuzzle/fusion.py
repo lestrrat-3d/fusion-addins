@@ -68,10 +68,11 @@ def _collection(items: typing.Iterable[typing.Any]) -> adsk.core.ObjectCollectio
 # --- components ---
 
 
-def new_component(parent: adsk.fusion.Component, name: str) -> adsk.fusion.Occurrence:
-    """Sub-component of parent at the identity transform, named `name` [container.go ChildNamed]."""
+def new_component(parent: adsk.fusion.Component, name: str, axes: Axes = frames.IDENTITY) -> adsk.fusion.Occurrence:
+    """Sub-component of parent named `name`, its occurrence at the transform `axes` (the identity for a container)
+    [container.go ChildNamed]."""
     with _step(f"component {name}"):
-        occ = parent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+        occ = parent.occurrences.addNewComponent(_matrix(axes))
         if occ is None:
             raise BuildError(f"component {name}: Fusion returned no occurrence")
         occ.component.name = name
@@ -358,16 +359,17 @@ def _matrix(axes: Axes) -> adsk.core.Matrix3D:
 
 
 def move(ctx: BuildContext, body: adsk.fusion.BRepBody, axes: Axes, what: str) -> adsk.fusion.BRepBody:
-    """Free move of body from the origin frame onto `axes` (origin, x, y, z); skipped for the identity.
+    """Free move of body from the origin frame onto `axes` (origin, x, y, z) of its component; skipped for the
+    identity.
 
-    Fusion applies the transform in the top-level frame (knowledge/sketch-and-features.md "Move body"). The top
-    component and every container sit at the identity, so the component frame is the top-level frame and the matrix
-    needs no conjugation. Returns the moved body as the move feature reports it."""
+    Fusion applies the transform in the top-level frame (knowledge/sketch-and-features.md "Move body"), so it is
+    conjugated by the Cube puzzle component's placement (frames.conjugate). Every container sits at the identity inside
+    that component. Returns the moved body as the move feature reports it."""
     if axes == frames.IDENTITY:
         return body
     with _step(what):
         inp = ctx.comp.features.moveFeatures.createInput2(_collection([body]))
-        if not inp.defineAsFreeMove(_matrix(axes)):
+        if not inp.defineAsFreeMove(_matrix(frames.conjugate(axes, ctx.placement_axes))):
             raise BuildError(f"{what}: Fusion rejected the move transform")
         feat = ctx.comp.features.moveFeatures.add(inp)
         if feat is not None and feat.bodies.count == 1:
