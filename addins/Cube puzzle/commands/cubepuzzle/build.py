@@ -16,11 +16,11 @@ import typing
 
 import adsk.fusion
 
-from ...lib.gen import bodies, expected
+from ...lib.gen import bodies, expected, placement, poses
 from ...lib.gen.params import Dimensions, Params
 from ...lib.gen.report import Expect
 from ...lib.gen.validate import derive
-from . import checks, fusion, parts_pieces
+from . import checks, fusion, parts_pieces, parts_stacks
 
 
 class Log(typing.Protocol):
@@ -72,12 +72,43 @@ def _name(body: adsk.fusion.BRepBody, name: str, built: list[Built]) -> adsk.fus
 def build_all(ctx: BuildContext) -> list[Built]:
     """Every body in the gallery's order. Returns (name, body) in build order."""
     built: list[Built] = []
-    # [Build] The canonical tile, then the canonical corner, edge and center.
+    # [Build] The canonical tile, then the canonical corner, edge and center, each in its container.
     tile = parts_pieces.build_tile(ctx.into(bodies.TILES))
-    _name(parts_pieces.build_corner(ctx.into(bodies.CORNERS)), bodies.corner_name(0), built)
-    _name(parts_pieces.build_edge(ctx.into(bodies.EDGES)), bodies.edge_name(0), built)
-    _name(parts_pieces.build_center(ctx.into(bodies.CENTERS)), bodies.center_name(0), built)
-    # [placer.family] The 54th tile placement moves the canonical tile itself into the last pocket.
-    last = bodies.tile_name(bodies.TILE_COUNT - 1)
-    _name(fusion.move(ctx.into(bodies.TILES), tile, expected.tile_frames()[-1], f"{last} move"), last, built)
+    corner = parts_pieces.build_corner(ctx.into(bodies.CORNERS))
+    edge = parts_pieces.build_edge(ctx.into(bodies.EDGES))
+    center = parts_pieces.build_center(ctx.into(bodies.CENTERS))
+
+    # [placer.family] Position 0 is the canonical piece, every other a rotated copy of it. Each piece's tiles follow
+    # it; the 54th placement moves the canonical tile itself, so no tile stays at the origin.
+    tile_frames = expected.tile_frames()
+    placed = 0
+    families = (
+        (bodies.CORNERS, bodies.corner_name, corner, placement.CORNER_ROTATIONS, len(poses.CORNER_POSES)),
+        (bodies.EDGES, bodies.edge_name, edge, placement.EDGE_ROTATIONS, len(poses.EDGE_POSES)),
+        (bodies.CENTERS, bodies.center_name, center, placement.CENTER_ROTATIONS, len(poses.CENTER_POSES)),
+    )
+    for container, name, canonical, rotations, tiles_per_piece in families:
+        for i, r in enumerate(rotations):
+            ctx.into(container)
+            piece = canonical if i == 0 else parts_stacks.copy_moved(ctx, canonical, placement.rotation_axes(r),
+                                                                     name(i))
+            _name(piece, name(i), built)
+            ctx.into(bodies.TILES)
+            for _ in range(tiles_per_piece):
+                tname = bodies.tile_name(placed)
+                a = tile_frames[placed]
+                placed += 1
+                if placed == bodies.TILE_COUNT:
+                    body = fusion.move(ctx, tile, a, f"{tname} move")
+                else:
+                    body = parts_stacks.copy_moved(ctx, tile, a, tname)
+                _name(body, tname, built)
+
+    # [stackFor] Six stacks in center order: sleeve, bolt, nut.
+    for i, r in enumerate(placement.CENTER_ROTATIONS):
+        site = ctx.dm.center_sites[i]
+        _name(parts_stacks.sleeve(ctx.into(bodies.SLEEVES), placement.rotation_axes(r), bodies.sleeve_name(i)),
+              bodies.sleeve_name(i), built)
+        _name(parts_stacks.bolt(ctx.into(bodies.BOLTS), site, bodies.bolt_name(i)), bodies.bolt_name(i), built)
+        _name(parts_stacks.nut(ctx.into(bodies.NUTS), site, bodies.nut_name(i)), bodies.nut_name(i), built)
     return built

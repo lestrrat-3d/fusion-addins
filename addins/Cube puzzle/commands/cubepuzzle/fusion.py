@@ -141,16 +141,24 @@ def draw_loop(sk: adsk.fusion.Sketch, plane: str, loop: Loop) -> None:
                 curves.sketchArcs.addByThreePoints(sp(c.start), to_sketch(arc_mid(c)), sp(c.end))
 
 
-def profile(ctx: BuildContext, plane: str, loop: Loop, what: str) -> adsk.fusion.Profile:
-    """A new sketch holding loop, and its one profile."""
+def profile(ctx: BuildContext, plane: str, loop: Loop, what: str,
+            holes: tuple[tuple[Point, float], ...] = ()) -> adsk.fusion.Profile:
+    """A new sketch holding loop and the circles `holes` ((center, radius) inside the loop), and the one profile with
+    1 + len(holes) loops: the loop with the circles as holes."""
     sk = new_sketch(ctx, plane, what)
     draw_loop(sk, plane, loop)
+    for center, radius in holes:
+        with _step(f"sketch {what} circle"):
+            sk.sketchCurves.sketchCircles.addByCenterRadius(sk.modelToSketchSpace(_to_model(plane, center)),
+                                                            cm(radius))
     sk.isComputeDeferred = False
     profiles = sk.profiles
-    if profiles.count != 1 or profiles.item(0).profileLoops.count != 1:
+    want = 1 + len(holes)
+    found = [profiles.item(i) for i in range(profiles.count) if profiles.item(i).profileLoops.count == want]
+    if len(found) != 1 or (not holes and profiles.count != 1):
         counts = [profiles.item(i).profileLoops.count for i in range(profiles.count)]
-        raise BuildError(f"{what}: expected one profile with one loop, sketch has loop counts {counts}")
-    return profiles.item(0)
+        raise BuildError(f"{what}: expected one profile with {want} loops, sketch has loop counts {counts}")
+    return found[0]
 
 
 def hide_sketch(pr: adsk.fusion.Profile) -> None:
@@ -181,9 +189,28 @@ def extrude(ctx: BuildContext, pr: adsk.fusion.Profile, z: float, length: float,
         return feat
 
 
-def prism(ctx: BuildContext, loop: Loop, z: float, length: float, what: str) -> adsk.fusion.BRepBody:
-    """The XY loop extruded from z for length, as a new body."""
-    return extrude(ctx, profile(ctx, XY, loop, f"{what} sketch"), z, length, what).bodies.item(0)
+def prism(ctx: BuildContext, loop: Loop, z: float, length: float, what: str,
+          holes: tuple[tuple[Point, float], ...] = ()) -> adsk.fusion.BRepBody:
+    """The XY loop, less the circles `holes`, extruded from z for length, as a new body."""
+    return extrude(ctx, profile(ctx, XY, loop, f"{what} sketch", holes), z, length, what).bodies.item(0)
+
+
+def cut_extrude(ctx: BuildContext, loop: Loop, target: adsk.fusion.BRepBody, z: float, length: float, what: str
+                ) -> adsk.fusion.BRepBody:
+    """Cut target with the XY loop extruded from z for length, in one feature (knowledge/sketch-and-features.md
+    "Cut")."""
+    pr = profile(ctx, XY, loop, f"{what} sketch")
+    with _step(what):
+        before = target.volume
+        feats = ctx.comp.features.extrudeFeatures
+        inp = feats.createInput(pr, adsk.fusion.FeatureOperations.CutFeatureOperation)
+        if z != 0:
+            inp.startExtent = adsk.fusion.OffsetStartDefinition.create(adsk.core.ValueInput.createByReal(cm(z)))
+        inp.setOneSideExtent(_distance(length), adsk.fusion.ExtentDirections.PositiveExtentDirection)
+        inp.participantBodies = [target]
+        feat = feats.add(inp)
+        hide_sketch(pr)
+        return _cut_result(ctx, target, feat, before, what)
 
 
 def _axis(ctx: BuildContext, plane: str) -> adsk.fusion.ConstructionAxis:
@@ -461,6 +488,20 @@ def cap_area(body: adsk.fusion.BRepBody, z: float, what: str) -> float:
         if len(faces) != 1:
             raise BuildError(f"{what}: {len(faces)} cap faces at z {z:g}, expected 1")
         return faces[0].area * 100.0
+
+
+def circular_edges_at(body: adsk.fusion.BRepBody, radius: float, z: float, tol: float = 1e-3
+                      ) -> list[adsk.fusion.BRepEdge]:
+    """Circle or arc edges centered on the Z axis at height z (mm) with the given radius (mm)."""
+    found = []
+    for e in _edges(body):
+        if not _is_circular(e):
+            continue
+        g = adsk.core.Circle3D.cast(e.geometry) or adsk.core.Arc3D.cast(e.geometry)
+        c = _mm(g.center)
+        if abs(c[0]) <= tol and abs(c[1]) <= tol and abs(c[2] - z) <= tol and abs(mm_from_cm(g.radius) - radius) <= tol:
+            found.append(e)
+    return found
 
 
 def edge_along(edges: list[adsk.fusion.BRepEdge], a: Vec3, b: Vec3, what: str) -> adsk.fusion.BRepEdge:
