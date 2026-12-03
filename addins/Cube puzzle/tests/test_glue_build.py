@@ -5,8 +5,8 @@ import types
 import unittest
 
 import _glue
-from gen import bodies, expected, placement
-from gen.params import CORE_SPIDER, default_params
+from gen import bodies, expected, frames, placement
+from gen.params import CORE_SPIDER, Frame, default_params, frame_axes, placement_frame
 from gen.validate import derive
 
 
@@ -63,12 +63,14 @@ class BuildTest(unittest.TestCase):
 
     def run_build(self, p):
         made = []
+        self.transforms = {}
 
-        def new_component(parent, name):
+        def new_component(parent, name, axes=frames.IDENTITY):
             c = Comp(name)
             parent.children.append(c)
             parent.refresh()
             made.append(name)
+            self.transforms[name] = axes
             return types.SimpleNamespace(component=c)
 
         self.fusion.new_component = new_component
@@ -117,6 +119,7 @@ class BuildTest(unittest.TestCase):
         self.fusion.component_tree = lambda c: (len(c.bodies), [
             bodies.Found(k.name, tuple(b.name for b in k.bodies), ()) for k in c.children])
         self.build.build_cube(design, p, log)
+        self.ctx = rec.ctx
         return made, root.children[0], log, rec
 
     def test_containers_pieces_tiles_stacks(self):
@@ -190,6 +193,30 @@ class BuildTest(unittest.TestCase):
         for i in range(2):
             self.assertEqual(moves[f"{bodies.joint_nut_name(i)} move"],
                              frames.compose(joints[i].nut_axes(), frames.inverse(site0.nut_axes())))
+
+    def test_placement_transform(self):
+        made, _, _, _ = self.run_build(default_params())
+        self.assertEqual(self.transforms[bodies.TOP_NAME], frames.IDENTITY)
+        self.assertEqual(self.ctx.placement_axes, frames.IDENTITY)
+        frame = placement_frame((1.0, 2.0, 3.0), (1.0, 0.0, 0.0))
+        made, _, log, rec = self.run_build(dataclasses.replace(default_params(), placement=frame))
+        # The whole puzzle moves and turns together: the top component's occurrence carries the placement, every
+        # container sits at the identity inside it, and the moves stay in the cube's own frame.
+        self.assertEqual(self.transforms[bodies.TOP_NAME], frame_axes(frame))
+        self.assertEqual(self.ctx.placement_axes, frame_axes(frame))
+        for name in bodies.containers(0):
+            self.assertEqual(self.transforms[name], frames.IDENTITY, name)
+        moves = {c[1]: c[2] for c in rec.calls if c[0] == "move"}
+        self.assertEqual(moves[f"{bodies.corner_name(1)} move"], placement.rotation_axes(placement.CORNER_ROTATIONS[1]))
+        summary = log.records[-1][1]
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (106, 106, 0))
+
+    def test_invalid_placement_rejected_before_any_component(self):
+        bad = Frame(u=(1.0, 0.0, 0.0), v=(2.0, 0.0, 0.0))
+        with self.assertRaises(ValueError) as cm:
+            self.run_build(dataclasses.replace(default_params(), placement=bad))
+        self.assertEqual(str(cm.exception), "cubepuzzle: invalid placement frame")
+        self.assertEqual(self.transforms, {})
 
     def test_copy_off_its_place_stops(self):
         class Drift(Recorder):

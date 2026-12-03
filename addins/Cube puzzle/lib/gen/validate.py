@@ -42,7 +42,7 @@ from .constants import (
 from .fasteners import Site
 from .frames import Vec3
 from .junctions import j1_loop, lobe_round
-from .params import CORE_SPHERE, CORE_SPIDER, Dimensions, Params
+from .params import CORE_SPHERE, CORE_SPIDER, Dimensions, Params, frame_is_valid
 from .report import fmt_num
 
 
@@ -56,7 +56,8 @@ def in_range(v: float, lo: float, hi: float) -> bool:
 
 
 def validate(p: Params) -> None:
-    """[params.go Validate] Raise ValidationError naming the first field out of range, in the gallery's order."""
+    """[params.go Validate] Raise ValidationError naming the first field out of range, in the gallery's order, then
+    the placement."""
     if p.core not in (CORE_SPHERE, CORE_SPIDER):
         raise ValidationError(f"cubepuzzle: Core must be CoreSphere or CoreSpider, got {int(p.core)}")
     fields = (
@@ -74,6 +75,10 @@ def validate(p: Params) -> None:
             raise ValidationError(
                 f"cubepuzzle: {name} must be from {fmt_num(lo)} to {fmt_num(hi)} mm, got {fmt_num(v)}"
             )
+    # Deviation: the gallery has no placement input, so this message is the add-in's own, worded as the Seven-segment
+    # add-in's (docs/cubepuzzle/deviations.md in decad-converter).
+    if p.placement is not None and not frame_is_valid(p.placement):
+        raise ValidationError("cubepuzzle: invalid placement frame")
 
 
 def pocket_margin(p: Params) -> float:

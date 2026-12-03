@@ -1,7 +1,9 @@
-"""Rigid frames as (origin, x, y, z) tuples.
+"""Rigid frames as (origin, x, y, z) tuples, and the change of frame a move feature needs.
 
-The Cube puzzle component and its containers sit at the identity, so a frame here is also the transform a Fusion move
-feature takes (knowledge/sketch-and-features.md "Move body").
+Fusion applies a move feature's transform in the top-level (assembly) frame, not in the frame of the component that
+holds the body (knowledge/sketch-and-features.md "Move body"). The containers sit at the identity inside the Cube puzzle
+component, whose occurrence carries the placement W. A body moved by M in the component frame must be given W M W^-1
+(`conjugate`); with no placement W is the identity and the matrix is M itself.
 """
 
 from __future__ import annotations
@@ -44,6 +46,12 @@ def inverse(a: Axes) -> Axes:
     inv_y: Vec3 = (x[1], y[1], z[1])
     inv_z: Vec3 = (x[2], y[2], z[2])
     return ((-_dot(x, o), -_dot(y, o), -_dot(z, o)), inv_x, inv_y, inv_z)
+
+
+def conjugate(move: Axes, occurrence: Axes) -> Axes:
+    """The transform to give Fusion's move feature so that a body of a component placed by `occurrence` is moved by
+    `move` in the component's own frame: W M W^-1."""
+    return compose(compose(occurrence, move), inverse(occurrence))
 
 
 IDENTITY: Axes = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))

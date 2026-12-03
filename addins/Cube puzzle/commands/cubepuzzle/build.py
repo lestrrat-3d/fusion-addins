@@ -9,6 +9,8 @@ dialog input and every sleeve uses trim 0; the cube is built in its assembled po
 does not force this: it is the first version's scope (docs/cubepuzzle/deviations.md in decad-converter).
 # Deviation: containers are sub-components of the top component at the identity transform, created before the first
 body; each body is built in its container's component, because Fusion groups bodies only through components.
+# Deviation: the top component's occurrence carries the placement chosen by the dialog's two selections; the gallery
+has no placement input (docs/cubepuzzle/directives.md and deviations.md in decad-converter).
 """
 
 from __future__ import annotations
@@ -20,7 +22,8 @@ import typing
 import adsk.fusion
 
 from ...lib.gen import bodies, expected, placement, poses, profiles
-from ...lib.gen.params import CORE_SPHERE, Dimensions, Params
+from ...lib.gen.frames import IDENTITY, Axes
+from ...lib.gen.params import CORE_SPHERE, Dimensions, Frame, Params, frame_axes
 from ...lib.gen.report import Expect
 from ...lib.gen.validate import derive
 from . import checks, fusion, parts_core, parts_pieces, parts_stacks
@@ -42,6 +45,7 @@ class BuildContext:
     p: Params
     dm: Dimensions
     log: Log
+    placement_axes: Axes = IDENTITY  # the top component's occurrence transform (frames.conjugate)
     containers: dict[str, adsk.fusion.Component] = dataclasses.field(default_factory=dict)
     raw: list[tuple[str, float, Expect]] = dataclasses.field(default_factory=list)  # raw block volumes
     shared: dict[str, tuple[adsk.fusion.BRepBody, tuple]] = dataclasses.field(default_factory=dict)
@@ -57,8 +61,12 @@ def build_cube(design: adsk.fusion.Design, p: Params, log: Log) -> None:
         raise fusion.BuildError("switch the design to parametric (capture design history) and run again")
     started = time.time()
     dm = derive(p)
-    top = fusion.new_component(design.rootComponent, bodies.TOP_NAME).component
-    ctx = BuildContext(comp=top, top=top, p=p, dm=dm, log=log)
+    # The placement frame becomes the occurrence transform. Bodies stay in the component's own coordinates, so the
+    # parts, the copy checks and the build checks work in the cube's local frame and need no conversion; only a move's
+    # matrix is conjugated (fusion.move).
+    placement_axes = frame_axes(p.placement or Frame())
+    top = fusion.new_component(design.rootComponent, bodies.TOP_NAME, placement_axes).component
+    ctx = BuildContext(comp=top, top=top, p=p, dm=dm, log=log, placement_axes=placement_axes)
     # [Model.file] One sub-component per container, made before any body.
     for name in bodies.containers(p.core):
         ctx.containers[name] = fusion.new_component(top, name).component

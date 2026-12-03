@@ -4,8 +4,10 @@ A Fusion add-in that rebuilds the decad-gallery model `cubepuzzle`: a 3 x 3 twis
 corner, 12 edge and 6 center pieces, 54 press-in tiles, six sleeves with M2 x 18 bolts and nuts, and one of two cores.
 The `Sphere (K)` core is two hemispheres, two keys and two M2 x 25 joint bolts and nuts (106 bodies). The `Spider (S)`
 core is one printed spider (99 bodies). The dialog takes the `Core` and the gallery's eight lengths, with its defaults
-and input rules, and disables OK with the gallery's message while an input breaks a rule. The cube is built at the
-design origin in a `Cube puzzle` component, whose sub-components are the gallery's containers.
+and input rules, and disables OK with the gallery's message while an input breaks a rule. The two optional selections
+`Origin point` and `Axis direction` place the whole cube: the cube's center goes to the point and its +Z face axis
+along the axis. With both empty the cube is built at the design origin in the gallery's pose. The bodies are built in
+a `Cube puzzle` component, whose sub-components are the gallery's containers.
 
 ## Gallery revision
 
@@ -22,9 +24,10 @@ See [../../README.md](../../README.md).
 
 From the `fusion-addins` root, run `python3 -m unittest discover -s "addins/Cube puzzle/tests"`. The tests cover the
 pure geometry package `lib/gen/` (inputs, rules and messages, derived values of the gallery's representative cases,
-junction end points, rotation tables, pocket poses, sketch profiles, body and container lists, expected values) and,
-with Fusion mocked, the glue imports, the dialog, the edge searches, each part's steps and fallbacks, the build order,
-the copy and move matrices and the build checks. They need no Fusion.
+junction end points, rotation tables, pocket poses, sketch profiles, body and container lists, expected values, the
+placement frame) and, with Fusion mocked, the glue imports, the dialog and its placement selections, the edge searches,
+each part's steps and fallbacks, the build order, the placement transform, the copy and move matrices and the build
+checks. They need no Fusion.
 
 ## Build checks
 
