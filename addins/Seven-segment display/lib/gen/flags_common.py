@@ -25,6 +25,11 @@ from .truth import SEG_A, SEG_B, SEG_C, SEG_D, SEG_E, SEG_F, SEG_G
 Axes = frames.Axes
 Vec3 = frames.Vec3
 
+# [groovepin.go groovePinRaise] How far an a, g or d slider settles below its separate groove pin, less the 0.05 that
+# RaiseBelowDroop lowers the unlit pose by: the sag 0.2 x (1 + 2 x 0.55 / 3.45) = 0.264, less 0.05. The pin hole's
+# centre sits this far below the pin's axis on the body, and the body is placed this much higher.
+GROOVE_PIN_RAISE = 0.214
+
 
 def segment_centre(s: int) -> tuple[float, float, bool]:
     """The segment's centre in the XY plane and whether its long axis is X [segmentCentre]."""
@@ -44,12 +49,15 @@ def plan(s: int, u: float, sv: float) -> Point:
 
 
 def raise_(s: int) -> float:
-    """The unlit droop built into segment s's pin height: 0 for a, g, d, 0.20 for b, c and 0.25 for e, f [raise]."""
+    """The unlit droop built into segment s's pin height: 0.214 for a, g, d, 0.20 for b, c and 0.25 for e, f [raise].
+
+    A, g and d hang on a separate groove pin in a hole with 0.2 of clearance; their whole body is built that much
+    higher (GROOVE_PIN_RAISE), as b to f raise only their drive axis."""
     if s in (SEG_B, SEG_C):
         return 0.20
     if s in (SEG_E, SEG_F):
         return 0.25
-    return 0.0
+    return GROOVE_PIN_RAISE
 
 
 # The turn about the rotor's axis that puts a flag in its print orientation: the yellow face down. The yellow face's

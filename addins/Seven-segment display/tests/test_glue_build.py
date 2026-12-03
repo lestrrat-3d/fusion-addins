@@ -2,7 +2,7 @@
 
 The part builders are replaced by a fake that returns one body in the current container's component, so this file
 checks the orchestration only: the whole container tree is made, every body is built, and the count is
-checked against the gallery's 75."""
+checked against the gallery's 78."""
 
 import dataclasses
 import importlib
@@ -149,7 +149,7 @@ class GlueBuildTest(unittest.TestCase):
         world, built = self.run_build()
         self.assertEqual([name for name, _ in built], list(bodies.BODY_NAMES))
         self.assertEqual(len(world.alive), bodies.EXPECTED_BODY_COUNT)
-        self.assertEqual(len(world.alive), 75)
+        self.assertEqual(len(world.alive), 78)
         self.assertEqual(sorted(b.name for b in world.alive), sorted(bodies.BODY_NAMES))
         self.assertTrue(all(b.isSolid for b in world.alive))
 
@@ -187,7 +187,7 @@ class GlueBuildTest(unittest.TestCase):
         got_top, results = bodies.check_tree(found, count)
         self.assertTrue(got_top.ok, got_top.detail)
         self.assertTrue(all(r.ok for r in results), [(r.name, r.detail) for r in results if not r.ok])
-        self.assertEqual(len(results), 3 + 3 + 6 + 1 + (1 + 7 * 3) + 1 + 3)  # one per container, seven flag units of three, Pivot Blocks
+        self.assertEqual(len(results), 3 + 3 + 6 + 1 + 1 + (1 + 7 * 3) + 1 + 3)  # one per container: Segment Sliders, Groove Pins, seven flag units of three, Pivot Blocks
 
     def test_containers_nest(self):
         self.run_build()
@@ -240,7 +240,7 @@ class GlueBuildTest(unittest.TestCase):
     def test_stray_body_fails_count(self):
         with self.assertRaises(Exception) as cm:
             self.run_build(stray_part="Shaft")
-        self.assertEqual(str(cm.exception), "expected 75 bodies, found 76")
+        self.assertEqual(str(cm.exception), "expected 78 bodies, found 79")
 
 
 if __name__ == "__main__":

@@ -50,10 +50,8 @@ FACE_Z = TOP_FROM + TOP_THICK  # the display face
 ROTOR_AXIS_Z = CRADLE_FROM + CRADLE_THICK  # modeled height of every rotor axis: the seam plane
 ROTOR_HALF_WIDTH = 5.625  # distance of a rotor face from its axis
 ROTOR_HALF_LENGTH = 18.375
-PIVOT_PIN_RADIUS = 0.7  # option B: diameter 1.4
-JOURNAL_RADIUS = PIVOT_PIN_RADIUS + 0.2  # the rotor's end bore; the pivot pin turns in it with 0.2 to spare
+JOURNAL_RADIUS = 0.9  # the rotor's end bore, its turning surface; the pivot cone bears on its edge
 PIN_OFFSET = 2.25  # distance of the slider pin line from the rotor axis, along the rotor's x
-FLAG_PIN_RADIUS = 0.75  # the rotor pin
 REAR_COLLAR_RADIUS = 5.7
 
 # Cam (cams.go).

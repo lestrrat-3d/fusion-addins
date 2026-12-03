@@ -1,7 +1,7 @@
 """The display's bodies and containers, and the check that stands in for decad VerifyContainers.
 
 Own copy of the body and container layout of decad-gallery models/sevensegment sevensegment.go (Build). The gallery
-builds 75 bodies and so does the add-in; `EXPECTED_BODY_COUNT` is checked after a build.
+builds 78 bodies and so does the add-in; `EXPECTED_BODY_COUNT` is checked after a build.
 """
 
 from __future__ import annotations
@@ -9,11 +9,11 @@ from __future__ import annotations
 import dataclasses
 import re
 
-from .truth import SEGMENTS, segment_name
+from .truth import SEG_A, SEG_D, SEG_G, SEGMENTS, segment_name
 
 TOP_NAME = "Seven-segment display"  # the add-in's top component; stands for the gallery document's root container
 
-FULL_BODY_COUNT = 75  # the gallery's Build comment: 75 bodies, the 14 pivot blocks among them
+FULL_BODY_COUNT = 78  # the gallery's Build comment: 78 bodies, the 14 pivot blocks and 3 groove pins among them
 
 # Container names, one per kind of body.
 FRAME = "Frame"
@@ -29,6 +29,7 @@ HOUSING_CONTAINER = "Housing"
 BUTTON_CONTAINER = "Button"
 SPRING_CONTAINER = "Spring"
 SLIDERS = "Segment Sliders"
+GROOVE_PINS = "Groove Pins"
 BEARINGS = "Bearings"
 BOLTS = "Bolts"
 NUTS = "Nuts"
@@ -55,7 +56,8 @@ def _flag_unit(i: int) -> Node:
     return Node(key, FLAG_UNIT, (Node(f"{key}/{YELLOW_FACE}", YELLOW_FACE), Node(f"{key}/{BLACK_BODY}", BLACK_BODY)))
 
 
-# The container tree in creation order. Units `Frame`, `Camshaft`, `Click Indexer` and `Flags` hold their kinds; `Pivot Blocks` holds the 14 blocks.
+# The container tree in creation order. Units `Frame`, `Camshaft`, `Click Indexer` and `Flags` hold their kinds; `Groove
+# Pins` holds the 3 separate pins of a, g and d, `Pivot Blocks` the 14 blocks.
 TREE: tuple[Node, ...] = (
     Node(FRAME, FRAME, (Node(f"{FRAME}/{WALLS}", WALLS), Node(f"{FRAME}/{PLATES}", PLATES))),
     Node(CAMSHAFT, CAMSHAFT,
@@ -63,6 +65,7 @@ TREE: tuple[Node, ...] = (
     Node(CLICKER, CLICKER, tuple(Node(f"{CLICKER}/{n}", n) for n in (
         HUB_CONTAINER, ROTOR_CONTAINER, HOUSING_CONTAINER, BUTTON_CONTAINER, SPRING_CONTAINER))),
     Node(SLIDERS, SLIDERS),
+    Node(GROOVE_PINS, GROOVE_PINS),
     Node(FLAGS, FLAGS, tuple(_flag_unit(i) for i in range(len(SEGMENTS)))),
     Node(PIVOT_BLOCKS, PIVOT_BLOCKS),
     Node(BEARINGS, BEARINGS),
@@ -108,6 +111,13 @@ def slider_name(s: int) -> str:
     return f"Slider {segment_name(s).upper()}"
 
 
+GROOVE_PIN_SEGMENTS: tuple[int, ...] = (SEG_A, SEG_D, SEG_G)  # the sliders with a separate groove pin
+
+
+def groove_pin_name(s: int) -> str:
+    return f"Groove Pin {segment_name(s).upper()}"
+
+
 def yellow_name(s: int) -> str:
     return f"Yellow Face {segment_name(s).upper()}"
 
@@ -141,6 +151,8 @@ def _specs() -> tuple[Spec, ...]:
     ]
     for s in SEGMENTS:
         out += [Spec(cam_name(s), f"{CAMSHAFT}/{CAMS}", 1), Spec(slider_name(s), SLIDERS, 2)]
+        if s in GROOVE_PIN_SEGMENTS:
+            out.append(Spec(groove_pin_name(s), GROOVE_PINS, 2))
     for s in SEGMENTS:
         unit = f"{FLAGS}/{FLAG_UNIT} {s + 1}"
         out += [Spec(yellow_name(s), f"{unit}/{YELLOW_FACE}", 2), Spec(black_name(s), f"{unit}/{BLACK_BODY}", 2)]

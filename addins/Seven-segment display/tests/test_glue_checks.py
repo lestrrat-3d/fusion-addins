@@ -72,10 +72,10 @@ class ChecksTest(unittest.TestCase):
         records = self.run_checks()
         self.assertEqual([r[0] for r in records], ["summary"])
         summary = records[0][1]
-        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (75, 75, 0))
-        # 75 bodies x solid, 47 of them also bounds (32 frame and camshaft bodies, the hub and the 14 pivot blocks), plus
-        # the top and the 38 containers.
-        self.assertEqual(summary["pass"], 75 + 47 + 1 + 39)
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (78, 78, 0))
+        # 78 bodies x solid, 47 of them also bounds (32 frame and camshaft bodies, the hub and the 14 pivot blocks), plus
+        # the top and the 40 containers.
+        self.assertEqual(summary["pass"], 78 + 47 + 1 + 40)
 
     def test_wrong_bounds_and_not_solid(self):
         records = self.run_checks(**{

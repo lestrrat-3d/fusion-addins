@@ -6,7 +6,7 @@ import os
 DEBUG = False
 
 # Full commit ID of decad-gallery that this add-in was generated from. Set by the generator on every regeneration.
-GALLERY_REVISION = "cbbb2ca062d31dfe662fe7963f8a7c536b89a7b2"
+GALLERY_REVISION = "63769a5c8ac4e261b91ee4cfb66a587226af0c4f"
 
 # Build the large parts in a design of their own and import them (commands/sevensegment/isolate.py), which keeps the
 # main design's timeline short. Opening and closing documents inside a command's execute handler left its undo step

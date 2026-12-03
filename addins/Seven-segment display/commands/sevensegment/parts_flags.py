@@ -1,4 +1,5 @@
-"""The flag builders: the flag rotors (a yellow and a black body each), the sliders and the guide, cradle and top plates.
+"""The flag builders: the flag rotors (a yellow and a black body each), the sliders and the separate groove pins of a, g
+and d, the pivot blocks and the guide, cradle and top plates.
 
 `build_flag_part(ctx, name)` builds the body called `name` in the current container's component. Like parts.py, every
 profile is drawn on the XY plane of the component, extruded or revolved, and then moved once onto its plane in the model
@@ -24,6 +25,7 @@ from ...lib.gen.constants import STEM_THICKNESS, TRAVEL
 from ...lib.gen.curves import Loop, Point
 from ...lib.gen.truth import SEGMENTS, lit, station
 from . import fusion
+from . import fusion_clicker as fcl
 
 if typing.TYPE_CHECKING:
     from .build import BuildContext
@@ -34,6 +36,7 @@ _IDENTITY: Axes = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0,
 _TRAVEL = TRAVEL  # a lit slider is raised by this much (the gallery's Travel)
 
 _SLIDERS = {bodies.slider_name(s): s for s in SEGMENTS}
+_GROOVE_PINS = {bodies.groove_pin_name(s): s for s in bodies.GROOVE_PIN_SEGMENTS}
 _YELLOWS = {bodies.yellow_name(s): s for s in SEGMENTS}
 _BLACKS = {bodies.black_name(s): s for s in SEGMENTS}
 FLAG_PART_NAMES: tuple[str, ...] = tuple(n for n in bodies.ALL_BODY_NAMES if bodies.BODY_STAGE[n] == 2)
@@ -247,7 +250,7 @@ def _build_yellow(ctx: BuildContext, s: int) -> adsk.fusion.BRepBody:
 
 
 def _pocket(ctx: BuildContext, n: tuple[float, float, float], i: int) -> adsk.fusion.BRepBody:
-    """[pocketTool] A pin pocket's cutter: a stadium from z = u1 - 0.6, its floor rounded 0.5."""
+    """[pocketTool] A cone pocket's cutter: a stadium from z = u1 - 0.9, its floor rounded 0.9."""
     loop, z0, length = fr.pocket(n)
     what = f"{ctx.part} pocket {i} tool"
     tool = _flat(ctx, what, loop, z0, length)
@@ -290,7 +293,7 @@ def build_black(ctx: BuildContext, s: int) -> adsk.fusion.BRepBody:
 
 
 def _build_black(ctx: BuildContext, s: int) -> adsk.fusion.BRepBody:
-    """[flagBodies] The black body: the rotor without the slab, the flat under the bottom, the notches with their pin
+    """[flagBodies] The black body: the rotor without the slab, the flat under the bottom, the notches with their cone
     pockets and, at each end, the pivot bore and its teardrop roof (see build_yellow for why the rotor and the slab are built here again)."""
     rotor = _rotor_solid(ctx)
     slab = _slab(ctx)
@@ -321,8 +324,8 @@ def _rounded_prism(ctx: BuildContext, what: str, dims: tuple[float, float, float
 
 
 def build_pivot_block(ctx: BuildContext, s: int, sgn: float) -> adsk.fusion.BRepBody:
-    """[pivotBlock, toSegment] The rounded block with its Ø1.4 pin joined, moved onto segment s's end sgn. The first one
-    is built; the other 13 are copies of it, as in the gallery."""
+    """[pivotBlock, toSegment] The rounded block with its stepped cone pin joined (one revolve of pivotPinMeridian),
+    moved onto segment s's end sgn. The first one is built; the other 13 are copies of it, as in the gallery."""
     return _shared(ctx, "pivot block", fv.segment_axes(s, sgn), lambda: _build_pivot_block(ctx, s, sgn))
 
 
@@ -403,23 +406,68 @@ def _stem_run_edges(body: adsk.fusion.BRepBody, run: list[fs.StemEdge], what: st
     return found
 
 
-def _tongue(ctx: BuildContext, t: fs.Tongue) -> adsk.fusion.BRepBody:
-    """[rootedTongue] The hull prism minus the end cutter, which has the rotor pin cut out of it first.
+def _section_profile(ctx: BuildContext, what: str, loop: Loop, z: float) -> adsk.fusion.Profile:
+    """The one profile of `loop` drawn on a sketch at height z (mm) above the XY plane, for a loft."""
+    sk = fusion.new_sketch_at(ctx.comp, z, what)
+    fusion.draw_loop_at(sk, loop, z)
+    return fusion.profile_with_loops(sk, 1, f"{what}_sketch", only=True)
 
-    # Deviation: the pin's 0.2 tip chamfer is part of the pin's revolved section; the gallery chamfers the tip edge of
-    a cylinder (docs/sevensegment/deviations.md, "Flags")."""
+
+def _tongue(ctx: BuildContext, t: fs.Tongue) -> adsk.fusion.BRepBody:
+    """[rootedTongue] The hull prism minus the end cutter, then the drive cone joined to it: a buttress lofted from the
+    end hull on the tongue's end face (u = ue) to the junction plane (u = uj), and the right cone revolved about the drive
+    axis from the junction plane to the tip.
+
+    The buttress is lofted in a frame whose local z is u (`Tongue.section_axes`), from two sketches on planes offset
+    from the XY plane, and moved onto the model once, as every other part here."""
     what = f"{ctx.part} tongue"
     axes, z0 = _section_axes(t.u_is_x, t.ua, t.hull_length)
-    hull = _prism(ctx, f"{what} hull", [fs.tongue_outline(t.sl, t.sr, t.sc, t.zp)], [], 1, axes, z0, t.hull_length)
+    # Deviation: the hull prism starts at the print face; the gallery starts it 1.0 early and cuts it back to the face,
+    # because decad places the faceted end cap 0.0027 off its plane (docs/sevensegment/deviations.md, "Flags").
+    hull = _prism(ctx, f"{what} hull", [t.outline], [], 1, axes, z0, t.hull_length)
     axes, z0 = _section_axes(not t.u_is_x, t.cutter_at, t.cutter_length)
     cutter = _poly(ctx, f"{what} end cutter", fs.tongue_cutter(t.ue, t.zp), axes, z0, t.cutter_length)
-    if t.u_is_x:  # the pin runs along +X from its face, at (sc, zp)
-        pin_axes: Axes = ((t.pin_at, t.sc, t.zp), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
-    else:  # along +Y, at (sc, zp)
-        pin_axes = ((t.sc, t.pin_at, t.zp), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
-    pin = _turned(ctx, f"{what} pin", fs.flag_pin_meridian(), pin_axes)
-    cutter = _cut(ctx, cutter, pin, f"{what} cutter minus pin")
-    return _cut(ctx, hull, cutter, f"{what} end cut")
+    tongue = _cut(ctx, hull, cutter, f"{what} end cut")
+    base = _section_profile(ctx, f"{what} buttress base", t.buttress_section(0.0), t.ue)
+    top = _section_profile(ctx, f"{what} buttress top", t.buttress_section(fs.CONE_TAU), t.uj)
+    boss = fusion.move(ctx, fcl.loft(ctx, [base, top], f"{what} buttress loft"), t.section_axes, f"{what} buttress move")
+    cone = _turned(ctx, f"{what} cone", fs.drive_cone_meridian(), t.cone_axes)
+    drive = _join(ctx, boss, cone, f"{what} buttress and cone")
+    return _join(ctx, tongue, drive, f"{what} and cone")
+
+
+def _groove_pin_hole(ctx: BuildContext, body: adsk.fusion.BRepBody, s: int) -> adsk.fusion.BRepBody:
+    """[groovePinHole] Cut the blind keyed hole of an a, g or d slider: the hole outline extruded from its floor out past
+    the stem's +Y face, the floor's edges rounded 0.75, moved onto the hole's frame (its centre GROOVE_PIN_RAISE below
+    the pin's axis) and cut.
+
+    # Deviation: the floor's edges are found as the outer loop of the tool's floor face (face_loops) instead of the
+    gallery's convex-edge query; on this convex outline they are the same edges (docs/sevensegment/deviations.md)."""
+    what = f"{ctx.part} groove pin hole"
+    tool = _flat(ctx, f"{what} tool", fs.groove_pin_hole_loop(), 0.0, fs.GROOVE_PIN_HOLE_LENGTH)
+    loops = [es for is_outer, es in fusion.face_loops(tool, 0.0, 0.5, f"{what} floor") if is_outer]
+    if len(loops) != 1:
+        raise fusion.BuildError(f"{what}: found {len(loops)} floor loops, expected 1")
+    fusion.fillet(ctx, loops[0], fs.GROOVE_PIN_FLOOR_R, f"{what} round the floor")
+    tool = fusion.move(ctx, tool, fs.groove_pin_hole_axes(s), f"{what} move")
+    return _cut(ctx, body, tool, f"{ctx.part} cut groove pin hole")
+
+
+def build_groove_pin(ctx: BuildContext, s: int) -> adsk.fusion.BRepBody:
+    """[groovePin, groovePinFor] The separate keyed groove pin of an a, g or d slider, one body: the revolved round, and
+    the wing prism intersected with its revolved envelope, joined. Built about the local Z axis from its root end, then
+    moved once onto its axis on the groove's centreline (raised by TRAVEL where the segment is lit). The export's split
+    into two halves is not modeled, as in the gallery."""
+    what = ctx.part
+    pin = _turned(ctx, f"{what} round", fs.groove_pin_round(), _IDENTITY)
+    wings = _flat(ctx, f"{what} wings", fc.poly_loop(fs.groove_pin_wings()), 0.0, fs.GROOVE_PIN_SHANK)
+    envelope = _turned(ctx, f"{what} wing envelope", fs.groove_pin_envelope(), _IDENTITY)
+    wings = _intersect(ctx, wings, envelope, f"{what} wing taper")
+    pin = _join(ctx, pin, wings, f"{what} round and wings")
+    (x, y, z), ex, ey, ez = fs.groove_pin_axes(s)
+    if lit(ctx.dm.digit, s):
+        z += _TRAVEL
+    return _require_solid(ctx, fusion.move(ctx, pin, ((x, y, z), ex, ey, ez), f"{what} move"))
 
 
 def _chamfer_stem(ctx: BuildContext, body: adsk.fusion.BRepBody, s: int, what: str) -> None:
@@ -451,7 +499,8 @@ def _chamfer_stem(ctx: BuildContext, body: adsk.fusion.BRepBody, s: int, what: s
 
 
 def build_slider(ctx: BuildContext, s: int) -> adsk.fusion.BRepBody:
-    """[flagSlider] One slider at the unlit build pose, raised by TRAVEL when its segment is lit at this digit.
+    """[flagSlider] One slider at the unlit build pose, raised by TRAVEL when its segment is lit at this digit. B to f
+    get the integral groove pin; a, g and d get the keyed hole of their separate pin and are raised by GROOVE_PIN_RAISE.
 
     # Deviation: the gallery's sketch rounds are drawn into the outline as arcs (lib/gen/flags_common.rounded_loop)
     instead of sketch fillets."""
@@ -467,17 +516,27 @@ def build_slider(ctx: BuildContext, s: int) -> adsk.fusion.BRepBody:
         axes, z0 = fc.xz_axes(yi + STEM_THICKNESS / 2 - fs.BLADE_EXT_OVERLAP, length)
         ext = _poly(ctx, f"{what} blade extension", fs.blade_extension(s), axes, z0, length)
         body = _join(ctx, body, ext, f"{what} union blade extension")
-    # Deviation: the stem chamfer is made on the profile prism, before the tongue and pin are joined, and leaves the runs
+    # Deviation: the stem chamfer is made on the profile prism, before the tongue and cone are joined, and leaves the runs
     # that reach the blade or the tongue sharp. Fusion refused the chamfer after the unions (ASM_BL_END_TOO_CMPLX at the
     # chain ends). A refused run or edge is skipped, because the chamfer is cosmetic (docs/sevensegment/deviations.md,
     # "Flags").
     _chamfer_stem(ctx, body, s, what)
     body = _join(ctx, body, _tongue(ctx, fs.tongue_for(s)), f"{what} union tongue")
-    pin_axes: Axes = ((0.0, yi + STEM_THICKNESS / 2, fs.SLIDER_PIN_Z), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
-    pin = _turned(ctx, f"{what} groove pin", fs.groove_pin_meridian(), pin_axes)
-    body = _join(ctx, body, pin, f"{what} union groove pin")
+    lift = 0.0
+    if fs.is_agd(s):
+        body = _groove_pin_hole(ctx, body, s)
+        lift = fc.raise_(s)
+    else:
+        pin_axes: Axes = ((0.0, yi + STEM_THICKNESS / 2, fs.SLIDER_PIN_Z), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0),
+                          (0.0, 1.0, 0.0))
+        pin = _turned(ctx, f"{what} groove pin", fs.groove_pin_meridian(), pin_axes)
+        body = _join(ctx, body, pin, f"{what} union groove pin")
     if lit(ctx.dm.digit, s):
-        body = fusion.move(ctx, body, _translate(0.0, 0.0, _TRAVEL), f"{what} lift")
+        lift += _TRAVEL
+    if lift:
+        # Deviation: the a, g, d raise and the lit lift are one move; the gallery makes two transforms
+        # (docs/sevensegment/deviations.md, "Flags", "Slider pose").
+        body = fusion.move(ctx, body, _translate(0.0, 0.0, lift), f"{what} lift")
     return _require_solid(ctx, body)
 
 
@@ -631,6 +690,8 @@ def build_flag_part(ctx: BuildContext, name: str) -> adsk.fusion.BRepBody:
         return build_top_plate(ctx)
     if name in _SLIDERS:
         return build_slider(ctx, _SLIDERS[name])
+    if name in _GROOVE_PINS:
+        return build_groove_pin(ctx, _GROOVE_PINS[name])
     if name in _YELLOWS:
         return build_yellow(ctx, _YELLOWS[name])
     if name in _BLACKS:

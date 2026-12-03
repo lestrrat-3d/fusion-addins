@@ -122,6 +122,25 @@ def new_sketch_xz(comp: adsk.fusion.Component, name: str) -> adsk.fusion.Sketch:
         return sk
 
 
+def new_sketch_at(comp: adsk.fusion.Component, z: float, name: str) -> adsk.fusion.Sketch:
+    """Sketch on a hidden construction plane offset z (mm) from the XY plane (`setByOffset`), for the sections of a
+    loft. The sketch must keep the XY plane's axes, so that `draw_loop_at` can draw arcs counter-clockwise."""
+    with _step(f"sketch {name}"):
+        planes = comp.constructionPlanes
+        inp = planes.createInput()
+        if not inp.setByOffset(comp.xYConstructionPlane, adsk.core.ValueInput.createByReal(cm(z))):
+            raise BuildError(f"sketch {name}: Fusion rejected the offset plane")
+        plane = planes.add(inp)
+        plane.isLightBulbOn = False
+        sk = comp.sketches.add(plane)
+        sk.name = name
+        sk.isComputeDeferred = True
+        xd, yd = sk.xDirection, sk.yDirection
+        if abs(xd.x - 1.0) > 1e-9 or abs(yd.y - 1.0) > 1e-9:
+            raise BuildError(f"sketch {name}: the offset plane's sketch axes are not the XY plane's")
+        return sk
+
+
 def _draw_loop(
     sk: adsk.fusion.Sketch,
     loop: Loop,
@@ -154,6 +173,12 @@ def draw_loop(sk: adsk.fusion.Sketch, loop: Loop) -> None:
     # Deviation: no dimensions or geometric constraints; curves sit at computed coordinates
     # (docs/sevensegment/deviations.md).
     _draw_loop(sk, loop, lambda q: point(q[0], q[1]), sk.originPoint)
+
+
+def draw_loop_at(sk: adsk.fusion.Sketch, loop: Loop, z: float) -> None:
+    """Draw a closed loop whose (x, y) are model (x, y) at height z (mm) on a sketch of `new_sketch_at`."""
+    # Deviation: no dimensions or geometric constraints, as in draw_loop (docs/sevensegment/deviations.md).
+    _draw_loop(sk, loop, lambda q: sk.modelToSketchSpace(point(q[0], q[1], z)), None)
 
 
 def draw_loop_xz(sk: adsk.fusion.Sketch, loop: Loop) -> None:
