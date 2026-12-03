@@ -62,7 +62,8 @@ KEYS: tuple[tuple[Probe, ...], ...] = (
 SPIDER: tuple[Probe, ...] = (
     ("body", (10.0, 5.0, 0.0), True),
     ("side cut", (15.5, 0.0, 0.0), False),
-    ("keyhole", (0.0, 0.0, 12.0), False),  # the +Z site's hexagon, 11 to 13 from the origin
+    # In the +Z center's keyhole slot (11 to 13 from the origin), 5.66 out along its corner: clear of the bolt hole.
+    ("keyhole", (4.0, 4.0, 12.0), False),
 )
 
 

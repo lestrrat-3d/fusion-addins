@@ -36,6 +36,10 @@ def containers(core: int) -> tuple[str, ...]:
     return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS)
 
 
+# Deviation: the gallery's bodies carry no names; Fusion shows every body by name, so each gets one below
+# (docs/cubepuzzle/deviations.md in decad-converter).
+
+
 def corner_name(i: int) -> str:
     return f"Corner {i + 1}"
 

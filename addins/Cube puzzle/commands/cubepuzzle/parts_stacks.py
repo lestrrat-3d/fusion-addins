@@ -54,7 +54,11 @@ def _shared(ctx: BuildContext, key: str, pose: Axes, build: typing.Callable[[], 
 
 def sleeve(ctx: BuildContext, axes: Axes, what: str) -> adsk.fusion.BRepBody:
     """[stack.go sleeveBody] The sleeve revolved about -Z at the origin, then moved by the center's rotation, so it
-    lies on that center's axis. Trim is 0, as in the gallery's Build."""
+    lies on that center's axis. Trim is 0, as in the gallery's Build.
+
+    # Deviation: the gallery revolves each sleeve about its own axis; here every sleeve is revolved about -Z and
+    # turned, because Fusion sketches here are on the origin planes
+    # (docs/cubepuzzle/deviations.md in decad-converter)."""
     body = fusion.revolve(ctx, XZ, profiles.along_axis(profiles.sleeve_loop(), -1), what)
     return fusion.move(ctx, body, axes, f"{what} move")
 

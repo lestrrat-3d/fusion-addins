@@ -97,6 +97,7 @@ class BuildTest(unittest.TestCase):
         core = self.build.parts_core
         core.build_half = lambda ctx, upper: body_in(ctx, f"half {upper}")
         core.build_key = lambda ctx, i, what: body_in(ctx, what)
+        core.build_spider = lambda ctx: body_in(ctx, "spider")
         table = expected.part_table(p, derive(p))
         self.checked = []
         self.probed = {}
@@ -207,13 +208,14 @@ class BuildTest(unittest.TestCase):
             build.parts_stacks.copy_moved(rec.ctx, src, placement.rotation_axes(placement.EDGE_ROTATIONS[1]), "x")
 
     def test_spider_containers(self):
-        made, _, log, _ = self.run_build(dataclasses.replace(default_params(), core=CORE_SPIDER))
+        made, top, log, _ = self.run_build(dataclasses.replace(default_params(), core=CORE_SPIDER))
         self.assertIn("Core", made)
         self.assertNotIn("Keys", made)
-        self.assertEqual(log.records[-1][1]["expected"], 99)
-        # The spider is not built yet: only the count and the Core container fail.
-        fails = [(r[0], r[1].get("name")) for r in log.records if r[1].get("result") == "FAIL"]
-        self.assertEqual(set(fails), {("count", None), ("container", "Core")})
+        summary = log.records[-1][1]
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (99, 99, 0))
+        names = {c.name: [b.name for b in c.bodies] for c in top.children}
+        self.assertEqual(names["Core"], [bodies.SPIDER])
+        self.assertEqual(len(names["Bolts"]) + len(names["Nuts"]), 12)
 
     def test_raw_block_failure_line(self):
         build = self.build
