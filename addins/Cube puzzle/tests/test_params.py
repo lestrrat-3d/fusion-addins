@@ -158,7 +158,6 @@ class DeriveMessageTest(unittest.TestCase):
                          ("sphere", "spider", "CoreKind(5)"))
 
 
-
 class PlacementTest(unittest.TestCase):
     """The placement frame from the dialog's two optional selections [the other add-ins' placement_frame]."""
 

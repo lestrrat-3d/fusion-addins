@@ -364,7 +364,10 @@ def move(ctx: BuildContext, body: adsk.fusion.BRepBody, axes: Axes, what: str) -
 
     Fusion applies the transform in the top-level frame (knowledge/sketch-and-features.md "Move body"), so it is
     conjugated by the Cube puzzle component's placement (frames.conjugate). Every container sits at the identity inside
-    that component. Returns the moved body as the move feature reports it."""
+    that component. Returns the moved body as the move feature reports it.
+
+    # Deviation: the gallery places each part in one frame; here the cube's placement is the top component's
+    # occurrence transform, so each move is conjugated by it (docs/cubepuzzle/deviations.md in decad-converter)."""
     if axes == frames.IDENTITY:
         return body
     with _step(what):

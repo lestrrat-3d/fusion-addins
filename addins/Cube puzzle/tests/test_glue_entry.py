@@ -50,7 +50,6 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(args.executeFailedMessage, "cubepuzzle: not built yet")
         self.assertEqual(log.records, [("error", {"message": "cubepuzzle: not built yet"})])
 
-
     def test_input_changed_hands_the_placement_focus_on(self):
         args = types.SimpleNamespace(inputs=mock.MagicMock(), input=mock.MagicMock())
         with _glue() as (entry, _):

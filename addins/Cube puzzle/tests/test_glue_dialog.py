@@ -91,8 +91,8 @@ class DialogTest(unittest.TestCase):
         dialog.add_inputs(rec, "Build: 0123456789ab")
         # The placement selections come first, as in the other add-ins, then the gallery's inputs in its order.
         self.assertEqual([c[2] for c in rec.calls], [
-            "Origin point", "Axis direction", "Core", "Radial clearance", "Side clearance", "Face round", "Inner round", "Center inner round",
-            "Center radial gap", "Center axial gap", "Tile bead", "", "Build: 0123456789ab",
+            "Origin point", "Axis direction", "Core", "Radial clearance", "Side clearance", "Face round", "Inner round",
+            "Center inner round", "Center radial gap", "Center axial gap", "Tile bead", "", "Build: 0123456789ab",
         ])
         self.assertEqual(rec.items, [("Sphere (K)", True), ("Spider (S)", False)])
         self.assertEqual([c[1] for c in rec.calls[:2]], list(dialog.PLACEMENT_IDS))
