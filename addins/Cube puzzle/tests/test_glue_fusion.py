@@ -105,6 +105,69 @@ class FusionTest(unittest.TestCase):
         self.f.cut_revolve(ctx, self.f.XY, [], target, "inner sphere")
         self.assertEqual([(e, f["step"], f["result"]) for e, f in log], [("cut", "inner sphere", "FAIL")])
 
+    def _sketch(self, profile_loops):
+        """A fake sketch whose profiles have the given loop counts; it records the circles drawn."""
+        circles = []
+        profiles = [types.SimpleNamespace(profileLoops=types.SimpleNamespace(count=n)) for n in profile_loops]
+        sk = types.SimpleNamespace(
+            name="s", isComputeDeferred=True, modelToSketchSpace=lambda p: p,
+            sketchPoints=types.SimpleNamespace(add=lambda p: p),
+            sketchCurves=types.SimpleNamespace(
+                sketchLines=types.SimpleNamespace(addByTwoPoints=lambda a, b: None),
+                sketchArcs=types.SimpleNamespace(addByThreePoints=lambda a, m, b: None),
+                sketchCircles=types.SimpleNamespace(addByCenterRadius=lambda c, r: circles.append((c, r)))),
+            profiles=types.SimpleNamespace(count=len(profiles), item=lambda i: profiles[i]))
+        self.f.new_sketch = lambda ctx, plane, name: sk
+        return sk, profiles, circles
+
+    def test_profile_with_holes(self):
+        _, profiles, circles = self._sketch([1, 2])  # the hole's own disc, and the outline with its hole
+        loop = [Line((0.0, 0.0), (5.0, 0.0)), Line((5.0, 0.0), (0.0, 5.0)), Line((0.0, 5.0), (0.0, 0.0))]
+        got = self.f.profile(None, self.f.XY, loop, "nut", holes=(((1.0, 1.0), 0.5),))
+        self.assertIs(got, profiles[1])
+        self.assertEqual(len(circles), 1)
+        self.assertAlmostEqual(circles[0][1], 0.05)  # cm
+        self._sketch([1, 1])
+        with self.assertRaises(self.f.BuildError):
+            self.f.profile(None, self.f.XY, loop, "nut", holes=(((1.0, 1.0), 0.5),))
+        self._sketch([1, 1])
+        with self.assertRaises(self.f.BuildError):
+            self.f.profile(None, self.f.XY, loop, "plain")
+
+    def test_cut_extrude(self):
+        log, inputs = [], []
+        target = types.SimpleNamespace(volume=1.0, preciseBoundingBox=types.SimpleNamespace(
+            minPoint=_pt(0, 0, 0), maxPoint=_pt(1, 1, 1)))
+        feat = types.SimpleNamespace(bodies=types.SimpleNamespace(count=1, item=lambda i: target))
+        self.f.profile = lambda ctx, plane, loop, what, holes=(): types.SimpleNamespace(
+            parentSketch=types.SimpleNamespace())
+
+        def create(pr, op):
+            inp = types.SimpleNamespace(setOneSideExtent=lambda e, d: None)
+            inputs.append(inp)
+            return inp
+
+        extrudes = types.SimpleNamespace(createInput=create, add=lambda inp: feat)
+        ctx = types.SimpleNamespace(comp=types.SimpleNamespace(features=types.SimpleNamespace(
+            extrudeFeatures=extrudes)), log=types.SimpleNamespace(write=lambda e, f: log.append((e, dict(f)))))
+        self.f.cut_extrude(ctx, [], target, -17.0, 34.0, "side cut")
+        self.assertEqual(inputs[0].participantBodies, [target])
+        self.adsk.core.ValueInput.createByReal = lambda v: ("real", v)
+        self.adsk.fusion.OffsetStartDefinition.create = lambda v: ("offset", v)
+        self.f.cut_extrude(ctx, [], target, -17.0, 34.0, "side cut")
+        self.assertEqual(inputs[1].startExtent, ("offset", ("real", -1.7)))  # cm
+        self.assertEqual([(e, f["step"]) for e, f in log], [("cut", "side cut")] * 2)
+
+    def test_circular_edges_at(self):
+        def circle(center, radius):
+            g = types.SimpleNamespace(curveType=self.types.Circle3DCurveType, center=_pt(*center), radius=radius)
+            return types.SimpleNamespace(geometry=g)
+
+        self.adsk.core.Circle3D.cast = lambda g: g
+        hit = circle((0, 0, 0), 0.1)
+        edges = [hit, circle((0, 0, 0.5), 0.1), circle((0, 0, 0), 0.2), circle((0.3, 0, 0), 0.1)]
+        self.assertEqual(self.f.circular_edges_at(self.body(edges), 1.0, 0.0), [hit])
+
     def test_selector_tolerance(self):
         a = self.edge((0, 0, 0), (10, 0, 0))
         with self.assertRaises(self.f.BuildError):

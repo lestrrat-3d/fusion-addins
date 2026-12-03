@@ -1,12 +1,13 @@
 """The K core builders against a recording stand-in for the fusion module: the cut order of core.go, the tool
 frames, and the teardrop chamfer side check."""
 
+import dataclasses
 import types
 import unittest
 
 import _glue
 from gen import frames, placement, profiles
-from gen.params import default_params
+from gen.params import CORE_SPIDER, default_params
 from gen.validate import derive
 
 
@@ -128,6 +129,39 @@ class CoreTest(unittest.TestCase):
         self.core.build_key(self.ctx, 0, "Key 1")
         self.assertEqual(self.rec.steps(), ["Key 1", "Key 1", "Key 1", "Key 1 chamfer", "Key 1 move"])
         self.assertEqual(self.rec.calls[-1][2], profiles.key_body_frame(profiles.KEY_CENTERS[0]))
+
+
+class SpiderTest(unittest.TestCase):
+    def setUp(self):
+        self.core = _glue.load("parts_core")
+        self.rec = _glue.RecordingFusion()
+        self.core.fusion = self.rec
+        p = dataclasses.replace(default_params(), core=CORE_SPIDER)
+        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog(), shared={})
+
+    def test_cut_order_and_frames(self):
+        self.core.build_spider(self.ctx)
+        cuts = [c[1] for c in self.rec.calls if c[0] in ("cut", "cut_extrude")]
+        self.assertEqual(cuts, [f"spider side cut {i}" for i in range(1, 5)]
+                         + [f"spider bolt hole {i}" for i in range(1, 7)]
+                         + [f"spider keyhole {i}" for i in range(1, 7)])
+        boxes = [c for c in self.rec.calls if c[0] == "cut_extrude"]
+        self.assertEqual([(c[2], c[3]) for c in boxes], [(-17.0, 34.0)] * 4)
+        moves = {c[1]: c[2] for c in self.rec.calls if c[0] == "move"}
+        site = self.ctx.dm.center_sites[3]
+        self.assertEqual(moves["spider keyhole 4 move"], site.axes(site.cavity))
+        self.assertEqual(moves["spider bolt hole 4 move"], site.axes())
+        self.assertEqual([c[2] for c in self.rec.calls if c[0] == "fillet"], [0.5] * 6)
+
+    def test_profiles(self):
+        self.core.build_spider(self.ctx)
+        rev = [c for c in self.rec.calls if c[0] == "revolve" and c[1] == "spider"]
+        self.assertEqual([(c[1], c[2], c[3]) for c in rev], [("spider", "xz", profiles.spider_loop())])
+        boxes = [c[4] for c in self.rec.calls if c[0] == "cut_extrude"]
+        self.assertEqual(boxes, [profiles.box_loop(b) for b in profiles.spider_boxes()])
+        caps = [c[2] for c in self.rec.calls if c[0] == "cap" and c[1].startswith("spider keyhole")]
+        from gen import fasteners
+        self.assertEqual(caps, [0.0, fasteners.NUT_CAVITY_HEIGHT] * 6)
 
 
 if __name__ == "__main__":

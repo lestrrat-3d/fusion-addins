@@ -28,12 +28,11 @@ the copy and move matrices and the build checks. They need no Fusion.
 
 ## Build checks
 
-This version builds every body of the `Sphere (K)` cube. For `Spider (S)` it builds all but the spider. After the
-build the add-in compares each body with the expected values from `lib/gen/`: volume at the default inputs (the
-gallery's regression pins), bounding box and point probes. At the default rounds it also compares each raw block,
+After the build the add-in compares each body with the expected values from `lib/gen/`: volume at the default inputs
+(the gallery's regression pins), bounding box and point probes. At the default rounds it also compares each raw block,
 right after its rounds, with the gallery's raw block volume. Then it counts the bodies and reads the component tree
-back, which stands in for the gallery's `VerifyContainers`; for `Spider (S)` both fail while the spider is missing. A
-copy whose centre of mass lands off its place stops the build with an `error` line.
+back, which stands in for the gallery's `VerifyContainers`. A copy whose centre of mass lands off its place stops the
+build with an `error` line.
 
 Text Commands shows only these lines: `cubepuzzle fingerprint <64 hex>` and `cubepuzzle gallery <40 hex>` when the
 add-in starts, one `summary` line with `bodies`, `expected`, `pass`, `fail` and `seconds` after a build, a `fallback`

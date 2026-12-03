@@ -1,5 +1,5 @@
 """The K core [core.go coreK]: two hemispheres with every cut of their half, two keys, and the M2 x 25 joint bolts and
-nuts.
+nuts. The S core [core.go coreS]: one spider.
 
 Every tool is built at the origin (an XY prism along +Z, or an XZ profile revolved about Z) and moved onto its frame
 (knowledge/sketch-and-features.md "Move body"). A tool that is filleted, chamfered, joined or moved is cut with a
@@ -198,6 +198,35 @@ def build_key(ctx: BuildContext, i: int, what: str) -> adsk.fusion.BRepBody:
     fusion.chamfer(ctx, fusion.cap_loop(key, 0.0, what) + fusion.cap_loop(key, h, what), k.KEY_CHAMFER,
                    f"{what} chamfer")
     return fusion.move(ctx, key, profiles.key_body_frame(profiles.KEY_CENTERS[i]), f"{what} move")
+
+
+def _keyhole_tool(ctx: BuildContext, site: Site, what: str) -> adsk.fusion.BRepBody:
+    """[core.go keyholeTool] The keyhole section extruded over the nut cavity's height, both cap loops rounded R0.5,
+    moved onto the site's cavity frame."""
+    h = fasteners.NUT_CAVITY_HEIGHT
+    tool = fusion.prism(ctx, fasteners.keyhole_loop(), 0.0, h, what)
+    fusion.fillet(ctx, fusion.cap_loop(tool, 0.0, what) + fusion.cap_loop(tool, h, what), k.NUT_CAVITY_ROUND,
+                  f"{what} round")
+    return fusion.move(ctx, tool, site.axes(site.cavity), f"{what} move")
+
+
+def build_spider(ctx: BuildContext) -> adsk.fusion.BRepBody:
+    """[core.go coreS] The blank revolved about Z, four side cuts, six bolt holes and six keyhole slots.
+
+    # Deviation: each side cut is one cut extrude of its plain box; the gallery builds box bodies and cuts them
+    # (docs/cubepuzzle/deviations.md in decad-converter)."""
+    spider = fusion.revolve(ctx, XZ, profiles.spider_loop(), "spider")
+    for i, b in enumerate(profiles.spider_boxes()):
+        spider = fusion.cut_extrude(ctx, profiles.box_loop(b), spider, b[4], b[5] - b[4], f"spider side cut {i + 1}")
+    for i, site in enumerate(ctx.dm.center_sites):
+        what = f"spider bolt hole {i + 1}"
+        spider = _cut(ctx, spider, _hole_tool(ctx, site, what), what)
+    for i, site in enumerate(ctx.dm.center_sites):
+        what = f"spider keyhole {i + 1}"
+        spider = _cut(ctx, spider, _keyhole_tool(ctx, site, what), what)
+    if not spider.isSolid:
+        raise fusion.BuildError("spider: result is not a solid")
+    return spider
 
 
 def joint_bolt(ctx: BuildContext, site: Site, what: str) -> adsk.fusion.BRepBody:

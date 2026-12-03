@@ -129,7 +129,7 @@ class RecordingFusion:
         return body.centre
 
     def cut_extrude(self, ctx, loop, target, z, length, what):
-        self._rec("cut_extrude", what, z, length)
+        self._rec("cut_extrude", what, z, length, loop)
         return target
 
     def circular_edges_at(self, body, radius, z):
