@@ -1,0 +1,120 @@
+"""The pure parts of the fusion wrappers (edge searches, arc drawing, moves), with adsk mocked."""
+
+import types
+import unittest
+
+import _glue
+from gen import frames
+from gen.curves import Arc, Line
+from gen.profiles import arc_at, line_at
+
+
+def _pt(x, y, z):
+    return types.SimpleNamespace(x=x, y=y, z=z)
+
+
+class FusionTest(unittest.TestCase):
+    def setUp(self):
+        self.adsk = _glue.adsk_mock()
+        self.adsk.core.Point3D.create = _pt
+        self.f = _glue.load("fusion", self.adsk)
+        self.types = self.adsk.core.Curve3DTypes
+
+    def edge(self, a, b, kind="line"):
+        """An edge from a to b (mm)."""
+        curve = {"line": self.types.Line3DCurveType, "arc": self.types.Arc3DCurveType}[kind]
+        return types.SimpleNamespace(
+            geometry=types.SimpleNamespace(curveType=curve),
+            startVertex=types.SimpleNamespace(geometry=_pt(*(v / 10 for v in a))),
+            endVertex=types.SimpleNamespace(geometry=_pt(*(v / 10 for v in b))))
+
+    def body(self, edges):
+        return types.SimpleNamespace(edges=types.SimpleNamespace(count=len(edges), item=lambda i: edges[i]))
+
+    def test_edges_matching(self):
+        a = self.edge((0, 0, 0), (10, 0, 0))
+        b = self.edge((10, 0, 0), (10, 5, 0), "arc")
+        c = self.edge((0, 0, 0), (0, 10, 0))
+        got = self.f.edges_matching(self.body([a, b, c]), [line_at((0, 0, 0), (1, 0, 0)), arc_at((10, 5, 0))], "t")
+        self.assertEqual(got, [a, b])
+        with self.assertRaises(self.f.BuildError):
+            self.f.edges_matching(self.body([a]), [line_at((0, 0, 0), (0, 0, 1))], "t")
+
+    def test_degenerate_edges_skipped(self):
+        a = self.edge((0, 0, 0), (10, 0, 0))
+        none = types.SimpleNamespace(geometry=None)
+        self.assertEqual(self.f.edges_matching(self.body([none, a]), [line_at((10, 0, 0), (-1, 0, 0))], "t"), [a])
+
+    def test_held_edges(self):
+        a = self.edge((0, 0, 0), (1, 1, 1), "arc")
+        b = self.edge((5, 5, 5), (6, 6, 6), "arc")
+        got = self.f.held_edges(self.body([a, b]), [((1.03, 1, 1), (0, 0, 0)), ((5, 5, 5), (6, 6, 6.04))], "j")
+        self.assertEqual(got, [a, b])
+        with self.assertRaises(self.f.BuildError):
+            self.f.held_edges(self.body([a, b]), [((0, 0, 0), (1, 1, 1.2))], "j")
+        twice = self.edge((0, 0, 0), (1, 1, 1), "arc")
+        with self.assertRaises(self.f.BuildError):
+            self.f.held_edges(self.body([a, twice]), [((0, 0, 0), (1, 1, 1))], "j")
+
+    def test_draw_loop_arcs_through_their_middle(self):
+        calls = []
+        sk = types.SimpleNamespace(name="s", modelToSketchSpace=lambda p: p)
+        sk.sketchPoints = types.SimpleNamespace(add=lambda p: ("sp", p.x, p.y, p.z))
+        sk.sketchCurves = types.SimpleNamespace(
+            sketchLines=types.SimpleNamespace(addByTwoPoints=lambda a, b: calls.append(("line", a, b))),
+            sketchArcs=types.SimpleNamespace(addByThreePoints=lambda a, m, b: calls.append(("arc", a, m, b))))
+        loop = [Arc((0.0, 0.0), (-10.0, 0.0), (10.0, 0.0)), Line((10.0, 0.0), (-10.0, 0.0))]
+        self.f.draw_loop(sk, self.f.XZ, loop)
+        arc = calls[0]
+        self.assertEqual(arc[1], ("sp", -1.0, 0.0, 0.0))
+        mid = arc[2]
+        # The counterclockwise half from (-10, 0) to (10, 0) passes (0, -10): on XZ that is model z = -1 cm.
+        self.assertAlmostEqual(mid.x, 0.0)
+        self.assertAlmostEqual(mid.z, -1.0)
+        self.assertIs(calls[1][2], arc[1])  # shared end point
+
+    def test_cut_that_removes_nothing_logs(self):
+        log = []
+        target = types.SimpleNamespace(volume=1.0)
+        result = types.SimpleNamespace(volume=1.0, preciseBoundingBox=types.SimpleNamespace(
+            minPoint=_pt(0, 0, 0), maxPoint=_pt(1, 1, 1)))
+        tool = types.SimpleNamespace(preciseBoundingBox=result.preciseBoundingBox)
+        feat = types.SimpleNamespace(bodies=types.SimpleNamespace(count=1, item=lambda i: result))
+        comp = types.SimpleNamespace(features=types.SimpleNamespace(combineFeatures=types.SimpleNamespace(
+            createInput=lambda t, c: types.SimpleNamespace(), add=lambda inp: feat)))
+        ctx = types.SimpleNamespace(comp=comp, log=types.SimpleNamespace(write=lambda e, f: log.append((e, dict(f)))))
+        self.f.cut(ctx, target, tool, "pocket")
+        self.assertEqual([(e, f["step"], f["result"]) for e, f in log], [("cut", "pocket", "FAIL")])
+        log.clear()
+        result.volume = 0.5
+        self.f.cut(ctx, target, tool, "pocket")
+        self.assertEqual(log, [])
+
+    def test_cut_revolve_that_removes_nothing_logs(self):
+        log = []
+        target = types.SimpleNamespace(volume=1.0, preciseBoundingBox=types.SimpleNamespace(
+            minPoint=_pt(0, 0, 0), maxPoint=_pt(1, 1, 1)))
+        feat = types.SimpleNamespace(bodies=types.SimpleNamespace(count=1, item=lambda i: target))
+        self.f.profile = lambda ctx, plane, loop, what, holes=(): types.SimpleNamespace(
+            parentSketch=types.SimpleNamespace())
+        revolves = types.SimpleNamespace(createInput=lambda pr, ax, op: types.SimpleNamespace(
+            setAngleExtent=lambda sym, ang: True), add=lambda inp: feat)
+        comp = types.SimpleNamespace(features=types.SimpleNamespace(revolveFeatures=revolves),
+                                     xConstructionAxis=None, zConstructionAxis=None)
+        ctx = types.SimpleNamespace(comp=comp, log=types.SimpleNamespace(write=lambda e, f: log.append((e, dict(f)))))
+        self.f.cut_revolve(ctx, self.f.XY, [], target, "inner sphere")
+        self.assertEqual([(e, f["step"], f["result"]) for e, f in log], [("cut", "inner sphere", "FAIL")])
+
+    def test_selector_tolerance(self):
+        a = self.edge((0, 0, 0), (10, 0, 0))
+        with self.assertRaises(self.f.BuildError):
+            self.f.edges_matching(self.body([a]), [line_at((0, 0, 0.01), (1, 0, 0))], "t")
+
+    def test_move_skips_identity(self):
+        ctx = types.SimpleNamespace(comp=None)
+        body = object()
+        self.assertIs(self.f.move(ctx, body, frames.IDENTITY, "m"), body)
+
+
+if __name__ == "__main__":
+    unittest.main()

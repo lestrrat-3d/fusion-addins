@@ -124,3 +124,73 @@ def nut_box(site: Site) -> BoxT:
 
 def box_matches(got: BoxT, want: BoxT, tol: float = BOX_TOLERANCE) -> bool:
     return all(abs(a - b) <= tol for a, b in zip(got, want))
+
+
+# --- the expectation of every body ---
+
+
+@dataclasses.dataclass(frozen=True)
+class PartExpect:
+    volume: Expect | None  # None: no expected volume at these inputs
+    box: BoxT | None
+    probes: tuple  # probes.Probe tuples, in model coordinates
+
+
+def _moved_probes(ps: tuple, a: Axes) -> tuple:
+    return tuple((what, frames.apply(a, pt), inside) for what, pt, inside in ps)
+
+
+def part_table(p: Params, dm) -> dict[str, PartExpect]:
+    """Body name -> what the build checks compare it with. Copies carry the canonical part's volume and its box and
+    probes moved by the copy's rotation."""
+    from . import bodies, placement, probes
+
+    pins = at_defaults(p)
+    out: dict[str, PartExpect] = {}
+    families = (
+        (bodies.corner_name, placement.CORNER_ROTATIONS, CORNER_PIN, CORNER_BOX, probes.CORNER),
+        (bodies.edge_name, placement.EDGE_ROTATIONS, EDGE_PIN, EDGE_BOX, probes.EDGE),
+        (bodies.center_name, placement.CENTER_ROTATIONS, CENTER_PIN, center_box(p), probes.CENTER),
+    )
+    for name, rotations, pin, box, ps in families:
+        for i, r in enumerate(rotations):
+            a = placement.rotation_axes(r)
+            out[name(i)] = PartExpect(pin.expect() if pins else None, moved_box(box, a), _moved_probes(ps, a))
+    tile = tile_box(p)
+    for i, a in enumerate(tile_frames()):
+        out[bodies.tile_name(i)] = PartExpect(None, moved_box(tile, a), _moved_probes(probes.TILE, a))
+    for i, r in enumerate(placement.CENTER_ROTATIONS):
+        a = placement.rotation_axes(r)
+        site = dm.center_sites[i]
+        out[bodies.sleeve_name(i)] = PartExpect(sleeve_volume(), moved_box(SLEEVE_BOX, a),
+                                                _moved_probes(probes.SLEEVE, a))
+        out[bodies.bolt_name(i)] = PartExpect(None, bolt_box(site), ())
+        out[bodies.nut_name(i)] = PartExpect(None, nut_box(site), ())
+    for i, site in enumerate(dm.joint_sites):
+        out[bodies.joint_bolt_name(i)] = PartExpect(None, bolt_box(site), ())
+        out[bodies.joint_nut_name(i)] = PartExpect(None, nut_box(site), ())
+    core = probes.core_probes(p.core)
+    if dm.joint_sites:
+        out[bodies.UPPER_HALF] = PartExpect(UPPER_PIN.expect() if pins else None, None, core[bodies.UPPER_HALF])
+        out[bodies.LOWER_HALF] = PartExpect(LOWER_PIN.expect() if pins else None, None, core[bodies.LOWER_HALF])
+        for i in range(2):
+            name = bodies.key_name(i)
+            out[name] = PartExpect(KEY_PIN.expect() if pins else None, key_box(i), core[name])
+    else:
+        out[bodies.SPIDER] = PartExpect(SPIDER_PIN.expect() if pins else None, SPIDER_BOX, core[bodies.SPIDER])
+    return out
+
+
+def tile_frames() -> list[Axes]:
+    """The 54 tile placements in order [assembly.go placer.family]: each piece in table order, each of its pockets in
+    turn; the frame moves the canonical tile (at the origin) into the pocket of the piece's copy."""
+    from . import placement, poses
+
+    out: list[Axes] = []
+    for rotations, pocket_poses in ((placement.CORNER_ROTATIONS, poses.CORNER_POSES),
+                                    (placement.EDGE_ROTATIONS, poses.EDGE_POSES),
+                                    (placement.CENTER_ROTATIONS, poses.CENTER_POSES)):
+        for r in rotations:
+            a = placement.rotation_axes(r)
+            out += [poses.tile_frame(pose.turned(a)) for pose in pocket_poses]
+    return out

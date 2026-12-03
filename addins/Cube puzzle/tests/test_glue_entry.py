@@ -50,10 +50,6 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(args.executeFailedMessage, "cubepuzzle: not built yet")
         self.assertEqual(log.records, [("error", {"message": "cubepuzzle: not built yet"})])
 
-    def test_stub_build_stops(self):
-        with _glue() as (_, build), self.assertRaisesRegex(RuntimeError, "^cubepuzzle: not built yet$"):
-            build.build_cube(object(), default_params(), FakeLog())
-
 
 if __name__ == "__main__":
     unittest.main()

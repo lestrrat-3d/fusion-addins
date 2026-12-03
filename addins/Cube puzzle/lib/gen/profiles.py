@@ -90,7 +90,10 @@ class Block:
 
 
 def corner_block(p: Params) -> Block:
-    """[blocks.go cornerBlock] The (-,-,-) corner block, [0, 18.5]^3 moved by -28.5 on each axis."""
+    """[blocks.go cornerBlock] The (-,-,-) corner block, [0, 18.5]^3 moved by -28.5 on each axis.
+
+    # Deviation: drawn in model coordinates and extruded from z0, where the gallery builds the block at the origin and
+    # translates it: the same block in fewer timeline items (docs/cubepuzzle/deviations.md in decad-converter)."""
     s, ri, h = k.BLOCK_CORNER, p.inner_round, k.HALF_SIZE
     t: Vec3 = (-h, -h, -h)
     o: Vec3 = (0.0, 0.0, 0.0)
@@ -113,7 +116,10 @@ def corner_block(p: Params) -> Block:
 
 def edge_block(p: Params) -> Block:
     """[blocks.go edgeBlock] The edge block along X at y, z < 0: [-9.25, 9.25] x [0, 18.75]^2 moved by (0, -28.5,
-    -28.5)."""
+    -28.5).
+
+    # Deviation: drawn in model coordinates and extruded from z0, where the gallery builds the block at the origin and
+    # translates it: the same block in fewer timeline items (docs/cubepuzzle/deviations.md in decad-converter)."""
     e, hh, ri, h = k.EDGE_HALF_LENGTH, k.BLOCK_HEIGHT, p.inner_round, k.HALF_SIZE
     t: Vec3 = (0.0, -h, -h)
     inner = [
@@ -142,7 +148,10 @@ def edge_block(p: Params) -> Block:
 
 def center_block(p: Params) -> Block:
     """[blocks.go centerBlock] The -Z center block: the R`CenterInnerRound` square, 18.75 high from z = -28.5, with the
-    outer loop of its start cap rounded R`FaceRound`."""
+    outer loop of its start cap rounded R`FaceRound`.
+
+    # Deviation: drawn in model coordinates and extruded from z0, where the gallery builds the block at the origin and
+    # translates it: the same block in fewer timeline items (docs/cubepuzzle/deviations.md in decad-converter)."""
     e, rc, h = k.EDGE_HALF_LENGTH, p.center_inner_round, k.HALF_SIZE
     return Block(
         loop=rounded_rect(-e, -e, e, e, (rc, rc, rc, rc)),
