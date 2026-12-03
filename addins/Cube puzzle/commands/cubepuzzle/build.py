@@ -5,8 +5,8 @@ gallery's order [assembly.go Build].
 (repo-wide precedent, docs/cubepuzzle/deviations.md in decad-converter).
 # Deviation: the gallery's NewDocument chain tolerance has no Fusion counterpart and is not used.
 # Deviation: only the gallery's Build is translated. BuildSleeve (a tightened sleeve, trim -0.4 to 0 mm) has no
-dialog input and every sleeve uses trim 0; the cube is built in its assembled pose only, with no print layout and no
-isolated build (docs/cubepuzzle/deviations.md in decad-converter).
+dialog input and every sleeve uses trim 0; the cube is built in its assembled pose only, with no print layout. Fusion
+does not force this: it is the first version's scope (docs/cubepuzzle/deviations.md in decad-converter).
 # Deviation: containers are sub-components of the top component at the identity transform, created before the first
 body; each body is built in its container's component, because Fusion groups bodies only through components.
 """
