@@ -67,7 +67,7 @@ def rounds_at_defaults(p: Params) -> bool:
 
 
 def sleeve_volume() -> Expect:
-    """Closed form at any input; the profile's arc is sampled finely, so 1e-3 covers it."""
+    """Closed form (Pappus) at any input. 1e-2 mm^3 leaves room for Fusion's volume of the exact R0.5 arc."""
     return Expect(profiles.sleeve_volume(), 1e-2)
 
 

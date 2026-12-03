@@ -88,9 +88,14 @@ class DialogTest(unittest.TestCase):
         p, err = dialog.read_params(self._inputs(radial_clearance=0.7)[0])
         self.assertIsNone(p)
         self.assertEqual(err, "cubepuzzle: RadialClearance must be from 0.45 to 0.6 mm, got 0.7")
-        # A Derive check, not a range: InnerRound 5.0 with SideClearance 0.6 passes, 5.0 with 0.60 and 0.15 margin.
+        # The edge of the JunctionMargin check (margin 0.15) passes.
         p, err = dialog.read_params(self._inputs(inner_round=5.0, side_clearance=0.6)[0])
         self.assertEqual(err, "")
+        # A Derive message reaches the dialog whole, prefix kept.
+        with mock.patch.object(dialog, "derive", side_effect=dialog.ValidationError("cubepuzzle: pocket margin must "
+                                                                                     "be at least 0.5 mm, got 0.25")):
+            p, err = dialog.read_params(self._inputs()[0])
+        self.assertEqual((p, err), (None, "cubepuzzle: pocket margin must be at least 0.5 mm, got 0.25"))
         inputs, items = self._inputs()
         items["tile_bead"].isValidExpression = False
         self.assertEqual(dialog.read_params(inputs), (None, "Tile bead: invalid value"))

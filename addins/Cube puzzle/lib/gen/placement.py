@@ -6,7 +6,9 @@ Each copy rotates about the origin by the right-hand rule. Position 0 of each ta
 from __future__ import annotations
 
 from . import frames
+from .constants import DIRECTION_TOLERANCE
 from .frames import Axes, Vec3
+from .report import fmt_num
 
 Rotation = tuple[Vec3, float]  # (axis, degrees)
 
@@ -73,7 +75,8 @@ def rotation_axes(r: Rotation) -> Axes:
 
 
 def check_rotations() -> str:
-    """The first rotation that misses its target by more than 1e-12, as a message, or "" [params.go checkRotations]."""
+    """The first rotation that misses its target by more than DIRECTION_TOLERANCE, as the gallery's message, or ""
+    [placement.go checkRotations]."""
     tables = (
         ("corner", CORNER_ROTATIONS, CORNER_TARGETS),
         ("edge", EDGE_ROTATIONS, EDGE_TARGETS),
@@ -83,6 +86,12 @@ def check_rotations() -> str:
         canonical = targets[0]
         for i, (r, target) in enumerate(zip(rotations, targets)):
             got = frames.rotate(rotation_axes(r), canonical)
-            if max(abs(a - b) for a, b in zip(got, target)) > 1e-12:
-                return f"cubepuzzle: {name} rotation {i} maps {canonical} to {got}, want {target}"
+            if not all(abs(a - b) <= DIRECTION_TOLERANCE for a, b in zip(got, target)):
+                return (f"cubepuzzle: {name} rotation {i} maps the canonical direction to {_go_vec(got)}, "
+                        f"want {_go_vec(target)}")
     return ""
+
+
+def _go_vec(v: Vec3) -> str:
+    """An r3.Vec as Go's %v prints it: {x y z}, each number in %g's shortest form."""
+    return "{" + " ".join(fmt_num(c) for c in v) + "}"

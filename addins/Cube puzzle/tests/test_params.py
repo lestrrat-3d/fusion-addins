@@ -1,8 +1,11 @@
 import dataclasses
 import math
 import unittest
+from unittest import mock
 
 import _support  # noqa: F401
+from gen import placement
+from gen import validate as validate_mod
 from gen.params import CORE_SPHERE, CORE_SPIDER, Params, core_name, default_params
 from gen.validate import ValidationError, derive, pocket_margin, validate
 
@@ -99,8 +102,55 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("RadialClearance", self._msg(radial_clearance=0.1, tile_bead=1.0))
 
     def test_junction_margin(self):
-        # SideClearance 0.6 and InnerRound 5.0 give 0.15 (passes); the range keeps it from going lower.
+        # SideClearance 0.6 and InnerRound 5.0 give 0.15 (passes); only the range tolerance reaches below it.
         derive(dataclasses.replace(DEF, side_clearance=0.6))
+        p = dataclasses.replace(DEF, side_clearance=0.6 + 9e-10, inner_round=5.0 - 9e-10)
+        with self.assertRaises(ValidationError) as cm:
+            derive(p)
+        self.assertEqual(str(cm.exception),
+                         "cubepuzzle: JunctionMargin must be at least 0.15 mm, got 0.1499999982000002")
+
+
+class DeriveMessageTest(unittest.TestCase):
+    """Each Derive check past the ranges, forced by patching what it reads; the message is the gallery's."""
+
+    def _msg(self, p=DEF):
+        with self.assertRaises(ValidationError) as cm:
+            derive(p)
+        return str(cm.exception)
+
+    def test_j2_round(self):
+        with mock.patch.object(validate_mod, "lobe_round", return_value=None):
+            self.assertEqual(self._msg(), "cubepuzzle: the J2 round ends within 0.05 mm of the arm corner at 0.5 and "
+                                          "at 0.55 mm")
+
+    def test_center_bore_top(self):
+        with mock.patch.object(validate_mod, "SLEEVE_FLANGE_RADIUS", 3.0):
+            self.assertEqual(self._msg(), "cubepuzzle: CenterBoreTop must be at most 2.8 mm, got 2.85")
+
+    def test_pocket_margin(self):
+        with mock.patch.object(validate_mod, "pocket_margin", return_value=0.25):
+            self.assertEqual(self._msg(), "cubepuzzle: pocket margin must be at least 0.5 mm, got 0.25")
+
+    def test_rotations(self):
+        bad = ((0.0, 0.0, 1.0), 90.0)
+        with mock.patch.object(placement, "CENTER_ROTATIONS", (placement.CENTER_ROTATIONS[0], bad)
+                               + placement.CENTER_ROTATIONS[2:]):
+            self.assertEqual(self._msg(), "cubepuzzle: center rotation 1 maps the canonical direction to {0 0 -1}, "
+                                          "want {0 0 1}")
+
+    def test_center_site(self):
+        site = dataclasses.replace(validate_mod.center_site(CORE_SPHERE, (0.0, 0.0, -1.0)), length=7.0)
+        with mock.patch.object(validate_mod, "center_site", return_value=site):
+            self.assertEqual(self._msg(), "cubepuzzle: center site 0: fastener site: length 7 is not a standard M2 "
+                                          "length")
+
+    def test_joint_site(self):
+        a, b = validate_mod.joint_sites()
+        with mock.patch.object(validate_mod, "joint_sites", return_value=(a, dataclasses.replace(b, cavity=1.0))):
+            self.assertEqual(self._msg(), "cubepuzzle: joint site 1: fastener site: Cavity 1 must lie beyond the head "
+                                          "pocket (2)")
+        derive(dataclasses.replace(DEF, core=CORE_SPIDER))  # the spider core has no joint sites
 
     def test_core_name(self):
         self.assertEqual((core_name(CORE_SPHERE), core_name(CORE_SPIDER), core_name(5)),
