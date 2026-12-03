@@ -504,6 +504,11 @@ def circular_edges_at(body: adsk.fusion.BRepBody, radius: float, z: float, tol: 
     return found
 
 
+def lines_along(edges: list[adsk.fusion.BRepEdge], dirs: list[Vec3]) -> list[adsk.fusion.BRepEdge]:
+    """The line edges among `edges` that run along one of `dirs` [decad Edges(loop, ParallelTo(...))]."""
+    return [e for e in edges if any(_is_line_along(e, d) for d in dirs)]
+
+
 def edge_along(edges: list[adsk.fusion.BRepEdge], a: Vec3, b: Vec3, what: str) -> adsk.fusion.BRepEdge:
     """The one edge from a to b (either order) within SELECT_TOL."""
     hits = [e for e in edges if {tuple(round(v, 3) for v in p) for p in _ends(e)} ==

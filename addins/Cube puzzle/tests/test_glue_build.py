@@ -94,6 +94,9 @@ class BuildTest(unittest.TestCase):
         pieces = self.build.parts_pieces
         for fn in ("build_tile", "build_corner", "build_edge", "build_center"):
             setattr(pieces, fn, lambda ctx, fn=fn: body_in(ctx, fn))
+        core = self.build.parts_core
+        core.build_half = lambda ctx, upper: body_in(ctx, f"half {upper}")
+        core.build_key = lambda ctx, i, what: body_in(ctx, what)
         table = expected.part_table(p, derive(p))
         self.checked = []
         self.probed = {}
@@ -118,7 +121,8 @@ class BuildTest(unittest.TestCase):
     def test_containers_pieces_tiles_stacks(self):
         made, top, log, rec = self.run_build(default_params())
         self.assertEqual(made, [bodies.TOP_NAME] + list(bodies.containers(0)))
-        self.assertEqual(self.order, ["build_tile", "build_corner", "build_edge", "build_center"])
+        self.assertEqual(self.order, ["build_tile", "build_corner", "build_edge", "build_center", "half True",
+                                      "half False", "Key 1", "Key 2"])
         names = {c.name: [b.name for b in c.bodies] for c in top.children}
         self.assertEqual(names["Corners"], [bodies.corner_name(i) for i in range(8)])
         self.assertEqual(names["Edges"], [bodies.edge_name(i) for i in range(12)])
@@ -127,18 +131,20 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(sorted(names["Tiles"]), sorted(bodies.tile_name(i) for i in range(54)))
         self.assertEqual(names["Tiles"][0], bodies.tile_name(53))
         self.assertEqual(names["Sleeves"], [bodies.sleeve_name(i) for i in range(6)])
-        self.assertEqual(names["Bolts"], [bodies.bolt_name(i) for i in range(6)])
-        self.assertEqual(names["Nuts"], [bodies.nut_name(i) for i in range(6)])
-        self.assertEqual(log.records[-1][1]["bodies"], 26 + 54 + 18)
+        joints = [bodies.joint_bolt_name(i) for i in range(2)]
+        self.assertEqual(names["Bolts"], [bodies.bolt_name(i) for i in range(6)] + joints)
+        self.assertEqual(names["Nuts"], [bodies.nut_name(i) for i in range(6)]
+                         + [bodies.joint_nut_name(i) for i in range(2)])
+        self.assertEqual(names["Core Halves"], [bodies.UPPER_HALF, bodies.LOWER_HALF])
+        self.assertEqual(names["Keys"], [bodies.key_name(0), bodies.key_name(1)])
+        summary = log.records[-1][1]
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (106, 106, 0))
+        self.assertEqual([r for r in log.records if r[1].get("result") == "FAIL"], [])
         # Every built body goes through the volume and box checks and every one of its probes.
         table = expected.part_table(default_params(), derive(default_params()))
         every = [n for c in top.children for n in (b.name for b in c.bodies)]
         self.assertEqual(sorted(self.checked), sorted(every))
         self.assertEqual(self.probed, {n: len(table[n].probes) for n in every if table[n].probes})
-        # Only the count and the core containers fail while the core is not built.
-        fails = [(r[0], r[1].get("name")) for r in log.records if r[1].get("result") == "FAIL"]
-        self.assertEqual(set(fails), {("count", None), ("container", "Core Halves"), ("container", "Keys"),
-                                      ("container", "Bolts"), ("container", "Nuts")})
 
     def test_move_matrices(self):
         _, _, _, rec = self.run_build(default_params())
@@ -160,7 +166,12 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(len([c for c in copies if c.startswith(("Corner", "Edge", "Center"))]), 7 + 11 + 5)
         # One bolt and one nut are built; the other five of each are copies moved from the first one's pose.
         self.assertEqual(len([c for c in copies if c.startswith(("Bolt", "Nut"))]), 10)
+        self.assertEqual(len([c for c in copies if c.startswith(("Joint Bolt", "Joint Nut"))]), 3)
         self.assertEqual(rec.steps("revolve").count(bodies.bolt_name(0)), 1)
+        # The first joint bolt (M2 x 25) is built; the second is its copy. Both joint nuts copy the first nut.
+        self.assertEqual(rec.steps("revolve").count(bodies.joint_bolt_name(0)), 1)
+        self.assertIn(f"{bodies.joint_bolt_name(1)} copy", copies)
+        self.assertIn(f"{bodies.joint_nut_name(0)} copy", copies)
         site0, site1 = derive(default_params()).center_sites[:2]
         from gen import frames
         sites = derive(default_params()).center_sites
@@ -171,6 +182,13 @@ class BuildTest(unittest.TestCase):
                              frames.compose(sites[i].bolt_axes(), frames.inverse(site0.bolt_axes())))
             self.assertEqual(moves[f"{bodies.nut_name(i)} move"],
                              frames.compose(sites[i].nut_axes(), frames.inverse(site0.nut_axes())))
+        joints = derive(default_params()).joint_sites
+        self.assertEqual(moves[f"{bodies.joint_bolt_name(0)} move"], joints[0].bolt_axes())
+        self.assertEqual(moves[f"{bodies.joint_bolt_name(1)} move"],
+                         frames.compose(joints[1].bolt_axes(), frames.inverse(joints[0].bolt_axes())))
+        for i in range(2):
+            self.assertEqual(moves[f"{bodies.joint_nut_name(i)} move"],
+                             frames.compose(joints[i].nut_axes(), frames.inverse(site0.nut_axes())))
 
     def test_copy_off_its_place_stops(self):
         class Drift(Recorder):
@@ -193,6 +211,9 @@ class BuildTest(unittest.TestCase):
         self.assertIn("Core", made)
         self.assertNotIn("Keys", made)
         self.assertEqual(log.records[-1][1]["expected"], 99)
+        # The spider is not built yet: only the count and the Core container fail.
+        fails = [(r[0], r[1].get("name")) for r in log.records if r[1].get("result") == "FAIL"]
+        self.assertEqual(set(fails), {("count", None), ("container", "Core")})
 
     def test_raw_block_failure_line(self):
         build = self.build
