@@ -13,6 +13,7 @@ _MODULES = (
     "Cube puzzle.commands.cubepuzzle.build",
     "Cube puzzle.commands.cubepuzzle.checks",
     "Cube puzzle.commands.cubepuzzle.fusion",
+    "Cube puzzle.commands.cubepuzzle.parts_core",
     "Cube puzzle.commands.cubepuzzle.parts_pieces",
     "Cube puzzle.commands.cubepuzzle.parts_stacks",
 )

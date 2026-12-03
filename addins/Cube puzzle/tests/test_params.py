@@ -150,7 +150,7 @@ class DeriveMessageTest(unittest.TestCase):
         with mock.patch.object(validate_mod, "joint_sites", return_value=(a, dataclasses.replace(b, cavity=1.0))):
             self.assertEqual(self._msg(), "cubepuzzle: joint site 1: fastener site: Cavity 1 must lie beyond the head "
                                           "pocket (2)")
-        derive(dataclasses.replace(DEF, core=CORE_SPIDER))  # the spider core has no joint sites
+            derive(dataclasses.replace(DEF, core=CORE_SPIDER))  # the spider core checks no joint sites
 
     def test_core_name(self):
         self.assertEqual((core_name(CORE_SPHERE), core_name(CORE_SPIDER), core_name(5)),

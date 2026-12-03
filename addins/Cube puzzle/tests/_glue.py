@@ -59,6 +59,7 @@ class RecordingFusion:
     def __init__(self, refuse: tuple[str, ...] = ()):
         self.calls: list[tuple] = []
         self.refuse = refuse
+        self.areas: list[float] = []  # cap_area results, in turn; empty: 0.0
 
     def _rec(self, call, what, *extra):
         self.calls.append((call, what) + extra)
@@ -146,6 +147,17 @@ class RecordingFusion:
     def cap_loop(self, body, z, what):
         self._rec("cap", what, z)
         return [object()]
+
+    def cap_area(self, body, z, what):
+        self._rec("cap_area", what, z)
+        return self.areas.pop(0) if self.areas else 0.0
+
+    def edge_along(self, edges, a, b, what):
+        self._rec("edge_along", what, a, b)
+        return object()
+
+    def lines_along(self, edges, dirs):
+        return [object()] * 4
 
     def volume_mm3(self, body):
         return 1.0

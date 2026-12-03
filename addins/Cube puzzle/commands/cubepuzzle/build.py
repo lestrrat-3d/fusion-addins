@@ -16,11 +16,11 @@ import typing
 
 import adsk.fusion
 
-from ...lib.gen import bodies, expected, placement, poses
-from ...lib.gen.params import Dimensions, Params
+from ...lib.gen import bodies, expected, placement, poses, profiles
+from ...lib.gen.params import CORE_SPHERE, Dimensions, Params
 from ...lib.gen.report import Expect
 from ...lib.gen.validate import derive
-from . import checks, fusion, parts_pieces, parts_stacks
+from . import checks, fusion, parts_core, parts_pieces, parts_stacks
 
 
 class Log(typing.Protocol):
@@ -111,4 +111,15 @@ def build_all(ctx: BuildContext) -> list[Built]:
               bodies.sleeve_name(i), built)
         _name(parts_stacks.bolt(ctx.into(bodies.BOLTS), site, bodies.bolt_name(i)), bodies.bolt_name(i), built)
         _name(parts_stacks.nut(ctx.into(bodies.NUTS), site, bodies.nut_name(i)), bodies.nut_name(i), built)
+
+    if ctx.p.core == CORE_SPHERE:
+        # [coreK] The two halves, the two keys, then each joint's bolt and nut.
+        for name, upper in ((bodies.UPPER_HALF, True), (bodies.LOWER_HALF, False)):
+            _name(parts_core.build_half(ctx.into(bodies.CORE_HALVES), upper), name, built)
+        for i in range(len(profiles.KEY_CENTERS)):
+            _name(parts_core.build_key(ctx.into(bodies.KEYS), i, bodies.key_name(i)), bodies.key_name(i), built)
+        for i, site in enumerate(ctx.dm.joint_sites):
+            bname, nname = bodies.joint_bolt_name(i), bodies.joint_nut_name(i)
+            _name(parts_core.joint_bolt(ctx.into(bodies.BOLTS), site, bname), bname, built)
+            _name(parts_core.joint_nut(ctx.into(bodies.NUTS), site, nname), nname, built)
     return built
