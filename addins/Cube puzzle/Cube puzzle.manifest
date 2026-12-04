@@ -4,7 +4,7 @@
     "id": "c292ab99-77cc-4969-bd06-4f179ba19e60",
     "author": "lestrrat-3d",
     "description": {
-        "": "3 x 3 twisty cube puzzle from decad-gallery models/cubepuzzle"
+        "": "Lower-layer sample of the decad-gallery Cube puzzle with a choice of core"
     },
     "version": "",
     "runOnStartup": false,

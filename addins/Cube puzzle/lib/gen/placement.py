@@ -65,10 +65,6 @@ CENTER_TARGETS: tuple[Vec3, ...] = (
     (1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 1.0, 0.0),
 )
 
-# Center axis labels in placement order; also the stack order.
-CENTER_LABELS: tuple[str, ...] = ("-Z", "+Z", "-X", "+X", "-Y", "+Y")
-
-
 def rotation_axes(r: Rotation) -> Axes:
     """The rotation as a frame; the identity for a zero angle [placement.go rotationTransform]."""
     return frames.rotation(r[0], r[1])
