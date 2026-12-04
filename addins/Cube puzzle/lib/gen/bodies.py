@@ -1,7 +1,6 @@
 """The cube's bodies and containers, and the check that stands in for decad VerifyContainers.
 
-Own copy of the body and container layout of decad-gallery models/cubepuzzle assembly.go (Build, Model.file). The
-gallery's bodies have no names; the add-in names each one (docs/cubepuzzle/deviations.md in decad-converter).
+The add-in builds a sample of the layout in decad-gallery models/cubepuzzle assembly.go (Build, Model.file).
 """
 
 from __future__ import annotations
@@ -10,7 +9,6 @@ import dataclasses
 import re
 
 from .params import CORE_SPHERE
-from .placement import CENTER_LABELS
 
 TOP_NAME = "Cube puzzle"  # the add-in's top component; stands for the gallery document's root container
 
@@ -29,6 +27,18 @@ UPPER_HALF = "Upper Half"
 LOWER_HALF = "Lower Half"
 SPIDER = "Spider"
 
+# Deviation: the gallery's bodies carry no names. Keep the full-cube add-in names for the selected bodies
+# (docs/cubepuzzle/deviations.md in decad-converter).
+CORNER = "Corner 1"
+EDGE = "Edge 1"
+CENTER = "Center -Z"
+SLEEVE = "Sleeve -Z"
+BOLT = "Bolt -Z"
+NUT = "Nut -Z"
+KEY = "Key 1"
+JOINT_BOLT = "Joint Bolt 1"
+TILE_NAMES = ("Tile 1", "Tile 2", "Tile 3", "Tile 25", "Tile 26", "Tile 49")
+
 
 def containers(core: int) -> tuple[str, ...]:
     """Container names in the gallery's filing order."""
@@ -36,77 +46,27 @@ def containers(core: int) -> tuple[str, ...]:
     return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS)
 
 
-# Deviation: the gallery's bodies carry no names; Fusion shows every body by name, so each gets one below
-# (docs/cubepuzzle/deviations.md in decad-converter).
-
-
-def corner_name(i: int) -> str:
-    return f"Corner {i + 1}"
-
-
-def edge_name(i: int) -> str:
-    return f"Edge {i + 1}"
-
-
-def center_name(i: int) -> str:
-    return f"Center {CENTER_LABELS[i]}"
-
-
-def tile_name(i: int) -> str:
-    """Tile i in placement order (corners, then edges, then centers, each piece's pockets in turn)."""
-    return f"Tile {i + 1}"
-
-
-def sleeve_name(i: int) -> str:
-    return f"Sleeve {CENTER_LABELS[i]}"
-
-
-def bolt_name(i: int) -> str:
-    return f"Bolt {CENTER_LABELS[i]}"
-
-
-def nut_name(i: int) -> str:
-    return f"Nut {CENTER_LABELS[i]}"
-
-
-def joint_bolt_name(i: int) -> str:
-    return f"Joint Bolt {i + 1}"
-
-
-def joint_nut_name(i: int) -> str:
-    return f"Joint Nut {i + 1}"
-
-
-def key_name(i: int) -> str:
-    return f"Key {i + 1}"
-
-
-CORNER_COUNT, EDGE_COUNT, CENTER_COUNT = 8, 12, 6
-TILE_COUNT = CORNER_COUNT * 3 + EDGE_COUNT * 2 + CENTER_COUNT  # 54
-
-
 def expected_bodies(core: int) -> dict[str, list[str]]:
     """Body names per container, in container order and build order."""
     out: dict[str, list[str]] = {c: [] for c in containers(core)}
-    out[CORNERS] = [corner_name(i) for i in range(CORNER_COUNT)]
-    out[EDGES] = [edge_name(i) for i in range(EDGE_COUNT)]
-    out[CENTERS] = [center_name(i) for i in range(CENTER_COUNT)]
-    out[TILES] = [tile_name(i) for i in range(TILE_COUNT)]
-    out[SLEEVES] = [sleeve_name(i) for i in range(CENTER_COUNT)]
-    out[BOLTS] = [bolt_name(i) for i in range(CENTER_COUNT)]
-    out[NUTS] = [nut_name(i) for i in range(CENTER_COUNT)]
+    out[CORNERS] = [CORNER]
+    out[EDGES] = [EDGE]
+    out[CENTERS] = [CENTER]
+    out[TILES] = list(TILE_NAMES)
+    out[SLEEVES] = [SLEEVE]
+    out[BOLTS] = [BOLT]
+    out[NUTS] = [NUT]
     if core == CORE_SPHERE:
         out[CORE_HALVES] = [UPPER_HALF, LOWER_HALF]
-        out[KEYS] = [key_name(0), key_name(1)]
-        out[BOLTS] += [joint_bolt_name(0), joint_bolt_name(1)]
-        out[NUTS] += [joint_nut_name(0), joint_nut_name(1)]
+        out[KEYS] = [KEY]
+        out[BOLTS].append(JOINT_BOLT)
     else:
         out[CORE] = [SPIDER]
     return out
 
 
 def expected_body_count(core: int) -> int:
-    """106 for the sphere core, 99 for the spider core [instructions.md "Assembly"]."""
+    """16 for the sphere core, 13 for the spider core."""
     return sum(len(v) for v in expected_bodies(core).values())
 
 

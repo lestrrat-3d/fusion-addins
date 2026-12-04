@@ -6,7 +6,7 @@ import os
 DEBUG = False
 
 # Full commit ID of decad-gallery that this add-in was generated from. Set by the generator on every regeneration.
-GALLERY_REVISION = "6174a3420aff074e6e63d98b97279dc2d757ee4e"
+GALLERY_REVISION = "17e53a32806ed3e5398b2ea245c8b31944d8c288"
 
 ADDIN_NAME = os.path.basename(os.path.dirname(__file__))
 COMPANY_NAME = "lestrrat3d"

@@ -35,9 +35,8 @@ class CoreTest(unittest.TestCase):
         self.core = _glue.load("parts_core")
         self.rec = _glue.RecordingFusion()
         self.core.fusion = self.rec
-        self.core.parts_stacks.fusion = self.rec
         p = default_params()
-        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog(), shared={})
+        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog())
 
     def half(self, upper=True, areas=None):
         self.rec.areas = _areas() if areas is None else areas
@@ -137,7 +136,7 @@ class SpiderTest(unittest.TestCase):
         self.rec = _glue.RecordingFusion()
         self.core.fusion = self.rec
         p = dataclasses.replace(default_params(), core=CORE_SPIDER)
-        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog(), shared={})
+        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog())
 
     def test_cut_order_and_frames(self):
         self.core.build_spider(self.ctx)

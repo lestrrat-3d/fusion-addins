@@ -54,9 +54,9 @@ LOWER: tuple[Probe, ...] = (
     ("own bore", (0.0, 0.0, -18.0), False),
 )
 
-KEYS: tuple[tuple[Probe, ...], ...] = (
-    (("body", (7.5, -7.5, 0.0), True), ("above", (7.5, -7.5, 2.5), False)),
-    (("body", (-7.5, 7.5, 0.0), True), ("above", (-7.5, 7.5, 2.5), False)),
+KEY: tuple[Probe, ...] = (
+    ("body", (7.5, -7.5, 0.0), True),
+    ("above", (7.5, -7.5, 2.5), False),
 )
 
 SPIDER: tuple[Probe, ...] = (
@@ -72,6 +72,5 @@ def core_probes(core: int) -> dict[str, tuple[Probe, ...]]:
     from . import bodies
 
     if core == CORE_SPHERE:
-        return {bodies.UPPER_HALF: UPPER, bodies.LOWER_HALF: LOWER,
-                bodies.key_name(0): KEYS[0], bodies.key_name(1): KEYS[1]}
+        return {bodies.UPPER_HALF: UPPER, bodies.LOWER_HALF: LOWER, bodies.KEY: KEY}
     return {bodies.SPIDER: SPIDER}

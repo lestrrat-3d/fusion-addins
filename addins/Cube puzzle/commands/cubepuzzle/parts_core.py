@@ -1,5 +1,5 @@
-"""The K core [core.go coreK]: two hemispheres with every cut of their half, two keys, and the M2 x 25 joint bolts and
-nuts. The S core [core.go coreS]: one spider.
+"""The K core [core.go coreK]: two hemispheres with every cut of their half, and a seam key.
+The S core [core.go coreS]: one spider.
 
 Every tool is built at the origin (an XY prism along +Z, or an XZ profile revolved about Z) and moved onto its frame
 (knowledge/sketch-and-features.md "Move body"). A tool that is filleted, chamfered, joined or moved is cut with a
@@ -20,7 +20,7 @@ from ...lib.gen import constants as k
 from ...lib.gen import fasteners, frames, placement, profiles
 from ...lib.gen.fasteners import Site
 from ...lib.gen.frames import Axes, Vec3
-from . import fusion, parts_stacks
+from . import fusion
 from .fusion import XY, XZ
 
 if typing.TYPE_CHECKING:
@@ -227,13 +227,5 @@ def build_spider(ctx: BuildContext) -> adsk.fusion.BRepBody:
     if not spider.isSolid:
         raise fusion.BuildError("spider: result is not a solid")
     return spider
-
-
-def joint_bolt(ctx: BuildContext, site: Site, what: str) -> adsk.fusion.BRepBody:
-    return parts_stacks.bolt(ctx, site, what)
-
-
-def joint_nut(ctx: BuildContext, site: Site, what: str) -> adsk.fusion.BRepBody:
-    return parts_stacks.nut(ctx, site, what)
 
 

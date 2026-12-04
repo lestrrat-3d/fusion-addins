@@ -11,6 +11,8 @@ does not force this: it is the first version's scope (docs/cubepuzzle/deviations
 body; each body is built in its container's component, because Fusion groups bodies only through components.
 # Deviation: the top component's occurrence carries the placement chosen by the dialog's two selections; the gallery
 has no placement input (docs/cubepuzzle/directives.md and deviations.md in decad-converter).
+# Deviation: build the owner's -Z sample and one of each distinct core part in their assembled positions
+(docs/cubepuzzle/directives.md and deviations.md in decad-converter).
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import typing
 
 import adsk.fusion
 
-from ...lib.gen import bodies, expected, placement, poses, profiles
+from ...lib.gen import bodies, expected
 from ...lib.gen.frames import IDENTITY, Axes
 from ...lib.gen.params import CORE_SPHERE, Dimensions, Frame, Params, frame_axes
 from ...lib.gen.report import Expect
@@ -48,7 +50,6 @@ class BuildContext:
     placement_axes: Axes = IDENTITY  # the top component's occurrence transform (frames.conjugate)
     containers: dict[str, adsk.fusion.Component] = dataclasses.field(default_factory=dict)
     raw: list[tuple[str, float, Expect]] = dataclasses.field(default_factory=list)  # raw block volumes
-    shared: dict[str, tuple[adsk.fusion.BRepBody, tuple]] = dataclasses.field(default_factory=dict)
 
     def into(self, container: str) -> "BuildContext":
         """Build the next bodies in this container."""
@@ -74,65 +75,42 @@ def build_cube(design: adsk.fusion.Design, p: Params, log: Log) -> None:
     checks.run_all(ctx, built, time.time() - started)
 
 
-def _name(body: adsk.fusion.BRepBody, name: str, built: list[Built]) -> adsk.fusion.BRepBody:
+def _name(body: adsk.fusion.BRepBody, name: str, built: list[Built]) -> None:
     body.name = name
     built.append((name, body))
-    return body
 
 
 def build_all(ctx: BuildContext) -> list[Built]:
-    """Every body in the gallery's order. Returns (name, body) in build order."""
+    """Build the -Z sample and the selected core bodies. Return (name, body) in build order."""
     built: list[Built] = []
     # [Build] The canonical tile, then the canonical corner, edge and center, each in its container.
     tile = parts_pieces.build_tile(ctx.into(bodies.TILES))
-    corner = parts_pieces.build_corner(ctx.into(bodies.CORNERS))
-    edge = parts_pieces.build_edge(ctx.into(bodies.EDGES))
-    center = parts_pieces.build_center(ctx.into(bodies.CENTERS))
+    _name(parts_pieces.build_corner(ctx.into(bodies.CORNERS)), bodies.CORNER, built)
+    _name(parts_pieces.build_edge(ctx.into(bodies.EDGES)), bodies.EDGE, built)
+    _name(parts_pieces.build_center(ctx.into(bodies.CENTERS)), bodies.CENTER, built)
 
-    # [placer.family] Position 0 is the canonical piece, every other a rotated copy of it. Each piece's tiles follow
-    # it; the 54th placement moves the canonical tile itself, so no tile stays at the origin.
-    tile_frames = expected.tile_frames()
-    placed = 0
-    families = (
-        (bodies.CORNERS, bodies.corner_name, corner, placement.CORNER_ROTATIONS, len(poses.CORNER_POSES)),
-        (bodies.EDGES, bodies.edge_name, edge, placement.EDGE_ROTATIONS, len(poses.EDGE_POSES)),
-        (bodies.CENTERS, bodies.center_name, center, placement.CENTER_ROTATIONS, len(poses.CENTER_POSES)),
-    )
-    for container, name, canonical, rotations, tiles_per_piece in families:
-        for i, r in enumerate(rotations):
-            ctx.into(container)
-            piece = canonical if i == 0 else parts_stacks.copy_moved(ctx, canonical, placement.rotation_axes(r),
-                                                                     name(i))
-            _name(piece, name(i), built)
-            ctx.into(bodies.TILES)
-            for _ in range(tiles_per_piece):
-                tname = bodies.tile_name(placed)
-                a = tile_frames[placed]
-                placed += 1
-                if placed == bodies.TILE_COUNT:
-                    body = fusion.move(ctx, tile, a, f"{tname} move")
-                else:
-                    body = parts_stacks.copy_moved(ctx, tile, a, tname)
-                _name(body, tname, built)
+    # Move the canonical tile into the last pocket so no tile stays at the origin.
+    ctx.into(bodies.TILES)
+    for name, axes in zip(bodies.TILE_NAMES, expected.tile_frames(), strict=True):
+        if name == bodies.TILE_NAMES[-1]:
+            body = fusion.move(ctx, tile, axes, f"{name} move")
+        else:
+            body = parts_stacks.copy_moved(ctx, tile, axes, name)
+        _name(body, name, built)
 
-    # [stackFor] Six stacks in center order: sleeve, bolt, nut.
-    for i, r in enumerate(placement.CENTER_ROTATIONS):
-        site = ctx.dm.center_sites[i]
-        _name(parts_stacks.sleeve(ctx.into(bodies.SLEEVES), placement.rotation_axes(r), bodies.sleeve_name(i)),
-              bodies.sleeve_name(i), built)
-        _name(parts_stacks.bolt(ctx.into(bodies.BOLTS), site, bodies.bolt_name(i)), bodies.bolt_name(i), built)
-        _name(parts_stacks.nut(ctx.into(bodies.NUTS), site, bodies.nut_name(i)), bodies.nut_name(i), built)
+    # [stackFor] The -Z site is first in the gallery's center order.
+    site = ctx.dm.center_sites[0]
+    _name(parts_stacks.sleeve(ctx.into(bodies.SLEEVES), bodies.SLEEVE), bodies.SLEEVE, built)
+    _name(parts_stacks.bolt(ctx.into(bodies.BOLTS), site, bodies.BOLT), bodies.BOLT, built)
+    _name(parts_stacks.nut(ctx.into(bodies.NUTS), site, bodies.NUT), bodies.NUT, built)
 
     if ctx.p.core == CORE_SPHERE:
-        # [coreK] The two halves, the two keys, then each joint's bolt and nut.
+        # [coreK] Both distinct halves, one seam key and one M2 x 25 joint bolt.
         for name, upper in ((bodies.UPPER_HALF, True), (bodies.LOWER_HALF, False)):
             _name(parts_core.build_half(ctx.into(bodies.CORE_HALVES), upper), name, built)
-        for i in range(len(profiles.KEY_CENTERS)):
-            _name(parts_core.build_key(ctx.into(bodies.KEYS), i, bodies.key_name(i)), bodies.key_name(i), built)
-        for i, site in enumerate(ctx.dm.joint_sites):
-            bname, nname = bodies.joint_bolt_name(i), bodies.joint_nut_name(i)
-            _name(parts_core.joint_bolt(ctx.into(bodies.BOLTS), site, bname), bname, built)
-            _name(parts_core.joint_nut(ctx.into(bodies.NUTS), site, nname), nname, built)
+        _name(parts_core.build_key(ctx.into(bodies.KEYS), 0, bodies.KEY), bodies.KEY, built)
+        _name(parts_stacks.bolt(ctx.into(bodies.BOLTS), ctx.dm.joint_sites[0], bodies.JOINT_BOLT),
+              bodies.JOINT_BOLT, built)
     else:
         # [coreS]
         _name(parts_core.build_spider(ctx.into(bodies.CORE)), bodies.SPIDER, built)

@@ -140,15 +140,13 @@ class StacksTest(unittest.TestCase):
         self.rec = _glue.RecordingFusion()
         self.stacks.fusion = self.rec
         p = default_params()
-        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog(), shared={})
+        self.ctx = types.SimpleNamespace(p=p, dm=derive(p), log=FakeLog())
 
     def test_bolt_steps(self):
         site = self.ctx.dm.center_sites[0]
         self.stacks.bolt(self.ctx, site, "Bolt -Z")
         self.assertEqual([c[0] for c in self.rec.calls], ["revolve", "circles", "fillet", "cut_extrude", "move"])
         self.assertEqual(self.rec.calls[-1][2], site.bolt_axes())
-        self.stacks.bolt(self.ctx, self.ctx.dm.center_sites[1], "Bolt +Z")
-        self.assertEqual([c[0] for c in self.rec.calls[5:]], ["copy", "move"])
 
     def test_nut_steps(self):
         site = self.ctx.dm.center_sites[2]
@@ -158,7 +156,8 @@ class StacksTest(unittest.TestCase):
         self.assertEqual(self.rec.calls[0][4], 1)  # the bore
 
     def test_sleeve_revolves_about_minus_z(self):
-        self.stacks.sleeve(self.ctx, ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)), "S")
+        self.stacks.sleeve(self.ctx, "Sleeve -Z")
+        self.assertEqual(self.rec.steps(), ["Sleeve -Z"])
         rev = self.rec.calls[0]
         self.assertEqual((rev[0], rev[2]), ("revolve", "xz"))
         # (rho, z) on -Z: every point lies between the flange top and the seat, below the origin.
