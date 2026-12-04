@@ -1,8 +1,8 @@
 # Cube puzzle
 
 A Fusion add-in that builds adjacent corner, edge and center pieces from the lower (-Z) layer of the decad-gallery
-Cube puzzle. It builds six tiles, three removable supports for the -Z tile pockets, and the -Z center's sleeve,
-M2 x 18 bolt and M2 nut. Choose
+Cube puzzle. Each piece component contains the piece and its removable -Z pocket support as separate bodies.
+The add-in also builds six tiles and the -Z center's sleeve, M2 x 18 bolt and M2 nut. Choose
 `Sphere (K)` for both core halves, a seam key and an M2 x 25 joint bolt, or `Spider (S)` for a one-piece core.
 The optional `Origin point` and `Axis direction` selections place the cube's center and set its +Z direction.
 

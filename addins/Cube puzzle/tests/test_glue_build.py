@@ -129,16 +129,15 @@ class BuildTest(unittest.TestCase):
                                       "half False", "Key 1"])
         names = {c.name: [b.name for b in c.bodies] for c in top.children}
         self.assertEqual(names, {
-            "Corners": ["Corner 1"],
-            "Edges": ["Edge 1"],
-            "Centers": ["Center -Z"],
+            "Corners": ["Corner 1", "Corner 1 Pocket Support"],
+            "Edges": ["Edge 1", "Edge 1 Pocket Support"],
+            "Centers": ["Center -Z", "Center -Z Pocket Support"],
             "Tiles": ["Tile 49", "Tile 1", "Tile 2", "Tile 3", "Tile 25", "Tile 26"],
             "Sleeves": ["Sleeve -Z"],
             "Core Halves": ["Upper Half", "Lower Half"],
             "Keys": ["Key 1"],
             "Bolts": ["Bolt -Z", "Joint Bolt 1"],
             "Nuts": ["Nut -Z"],
-            "Pocket Supports": ["Corner 1 Pocket Support", "Edge 1 Pocket Support", "Center -Z Pocket Support"],
         })
         summary = log.records[-1][1]
         self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (19, 19, 0))
@@ -228,7 +227,9 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(names["Core"], [bodies.SPIDER])
         self.assertEqual(names["Bolts"], ["Bolt -Z"])
         self.assertEqual(names["Nuts"], ["Nut -Z"])
-        self.assertEqual(names["Pocket Supports"], list(bodies.SUPPORT_NAMES))
+        self.assertEqual(names["Corners"], ["Corner 1", "Corner 1 Pocket Support"])
+        self.assertEqual(names["Edges"], ["Edge 1", "Edge 1 Pocket Support"])
+        self.assertEqual(names["Centers"], ["Center -Z", "Center -Z Pocket Support"])
 
     def test_raw_block_failure_line(self):
         build = self.build

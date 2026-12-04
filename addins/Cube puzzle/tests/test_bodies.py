@@ -12,14 +12,13 @@ class BodiesTest(unittest.TestCase):
     def test_counts(self):
         self.assertEqual(bodies.expected_body_count(CORE_SPHERE), 19)
         self.assertEqual(bodies.expected_body_count(CORE_SPIDER), 16)
-        self.assertEqual(len(bodies.containers(CORE_SPHERE)), 10)
-        self.assertEqual(len(bodies.containers(CORE_SPIDER)), 9)
+        self.assertEqual(len(bodies.containers(CORE_SPHERE)), 9)
+        self.assertEqual(len(bodies.containers(CORE_SPIDER)), 8)
         self.assertEqual(len(bodies.TILE_NAMES), 6)
 
     def test_container_order(self):
         self.assertEqual(bodies.containers(CORE_SPHERE), (
-            "Corners", "Edges", "Centers", "Tiles", "Sleeves", "Core Halves", "Keys", "Bolts", "Nuts",
-            "Pocket Supports"))
+            "Corners", "Edges", "Centers", "Tiles", "Sleeves", "Core Halves", "Keys", "Bolts", "Nuts"))
         self.assertEqual(bodies.containers(CORE_SPIDER)[5], "Core")
 
     def test_names_unique(self):
@@ -47,8 +46,8 @@ class BodiesTest(unittest.TestCase):
         found = self._found(CORE_SPHERE)[:-1]
         found[0] = Found("Corners", ("Corner 2",), ("Extra",))
         top, results = check_tree(CORE_SPHERE, found, 2)
-        self.assertEqual(top.detail, "2 bodies outside containers; missing container Pocket Supports")
-        self.assertEqual(results[0].detail, "missing Corner 1; extra Corner 2; extra child Extra")
+        self.assertEqual(top.detail, "2 bodies outside containers; missing container Nuts")
+        self.assertEqual(results[0].detail, "missing Corner 1, Corner 1 Pocket Support; extra Corner 2; extra child Extra")
         self.assertEqual(results[-1].detail, "no component")
 
 
