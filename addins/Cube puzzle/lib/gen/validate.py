@@ -56,8 +56,7 @@ def in_range(v: float, lo: float, hi: float) -> bool:
 
 
 def validate(p: Params) -> None:
-    """[params.go Validate] Raise ValidationError naming the first field out of range, in the gallery's order, then
-    the placement."""
+    """[params.go Validate] Check the gallery fields in order, then the add-in inputs."""
     if p.core not in (CORE_SPHERE, CORE_SPIDER):
         raise ValidationError(f"cubepuzzle: Core must be CoreSphere or CoreSpider, got {int(p.core)}")
     fields = (
@@ -79,6 +78,10 @@ def validate(p: Params) -> None:
     # add-in's (docs/cubepuzzle/deviations.md in decad-converter).
     if p.placement is not None and not frame_is_valid(p.placement):
         raise ValidationError("cubepuzzle: invalid placement frame")
+    if not 0 < p.support_layer_height < POCKET_DEPTH:
+        raise ValidationError(f"Support layer height must be greater than 0 and less than {POCKET_DEPTH:g} mm")
+    if not 0 < p.support_side_gap < POCKET_HALF:
+        raise ValidationError(f"Support side gap must be greater than 0 and less than {POCKET_HALF:g} mm")
 
 
 def pocket_margin(p: Params) -> float:

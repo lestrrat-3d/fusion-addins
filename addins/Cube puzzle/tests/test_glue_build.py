@@ -138,9 +138,10 @@ class BuildTest(unittest.TestCase):
             "Keys": ["Key 1"],
             "Bolts": ["Bolt -Z", "Joint Bolt 1"],
             "Nuts": ["Nut -Z"],
+            "Pocket Supports": ["Corner 1 Pocket Support", "Edge 1 Pocket Support", "Center -Z Pocket Support"],
         })
         summary = log.records[-1][1]
-        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (16, 16, 0))
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (19, 19, 0))
         self.assertEqual([r for r in log.records if r[1].get("result") == "FAIL"], [])
         # Every built body goes through the volume and box checks and every one of its probes.
         table = expected.part_table(default_params(), derive(default_params()))
@@ -176,7 +177,8 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(self.transforms[bodies.TOP_NAME], frames.IDENTITY)
         self.assertEqual(self.ctx.placement_axes, frames.IDENTITY)
         frame = placement_frame((1.0, 2.0, 3.0), (1.0, 0.0, 0.0))
-        made, _, log, rec = self.run_build(dataclasses.replace(default_params(), placement=frame))
+        p = dataclasses.replace(default_params(), placement=frame, support_layer_height=0.1, support_side_gap=0.8)
+        made, _, log, rec = self.run_build(p)
         # The whole puzzle moves and turns together: the top component's occurrence carries the placement, every
         # container sits at the identity inside it, and the moves stay in the cube's own frame.
         self.assertEqual(self.transforms[bodies.TOP_NAME], frame_axes(frame))
@@ -186,7 +188,12 @@ class BuildTest(unittest.TestCase):
         moves = {c[1]: c[2] for c in rec.calls if c[0] == "move"}
         self.assertEqual(moves["Tile 49 move"], expected.tile_frames()[-1])
         summary = log.records[-1][1]
-        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (16, 16, 0))
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (19, 19, 0))
+        prisms = [call[1:] for call in rec.calls if call[0] == "prism" and call[1] in bodies.SUPPORT_NAMES]
+        self.assertEqual([name for name, _, _, _ in prisms], list(bodies.SUPPORT_NAMES))
+        for _, start, height, holes in prisms:
+            self.assertEqual((start, holes), (-28.5, 0))
+            self.assertAlmostEqual(height, 1.95)
 
     def test_invalid_placement_rejected_before_any_component(self):
         bad = Frame(u=(1.0, 0.0, 0.0), v=(2.0, 0.0, 0.0))
@@ -216,11 +223,12 @@ class BuildTest(unittest.TestCase):
         self.assertIn("Core", made)
         self.assertNotIn("Keys", made)
         summary = log.records[-1][1]
-        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (13, 13, 0))
+        self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]), (16, 16, 0))
         names = {c.name: [b.name for b in c.bodies] for c in top.children}
         self.assertEqual(names["Core"], [bodies.SPIDER])
         self.assertEqual(names["Bolts"], ["Bolt -Z"])
         self.assertEqual(names["Nuts"], ["Nut -Z"])
+        self.assertEqual(names["Pocket Supports"], list(bodies.SUPPORT_NAMES))
 
     def test_raw_block_failure_line(self):
         build = self.build

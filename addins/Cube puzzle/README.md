@@ -1,7 +1,8 @@
 # Cube puzzle
 
 A Fusion add-in that builds adjacent corner, edge and center pieces from the lower (-Z) layer of the decad-gallery
-Cube puzzle. It builds the six tiles for those pieces and the -Z center's sleeve, M2 x 18 bolt and M2 nut. Choose
+Cube puzzle. It builds six tiles, three removable supports for the -Z tile pockets, and the -Z center's sleeve,
+M2 x 18 bolt and M2 nut. Choose
 `Sphere (K)` for both core halves, a seam key and an M2 x 25 joint bolt, or `Spider (S)` for a one-piece core.
 The optional `Origin point` and `Axis direction` selections place the cube's center and set its +Z direction.
 
@@ -20,16 +21,17 @@ See [../../README.md](../../README.md).
 
 From the `fusion-addins` root, run `python3 -m unittest discover -s "addins/Cube puzzle/tests"`. The tests cover the
 pure geometry package `lib/gen/` (inputs, rules and messages, derived values of the gallery's representative cases,
-junction end points, rotation tables, pocket poses, sketch profiles, body and container lists, expected values, the
-placement frame) and, with Fusion mocked, the glue imports, the dialog and its placement selections, the edge searches,
+junction end points, rotation tables, pocket poses, support fit and clearance, sketch profiles, body and container
+lists, expected values, the placement frame) and, with Fusion mocked, the glue imports, the dialog, the edge searches,
 each part's steps and fallbacks, the build order, the placement transform, the copy and move matrices and the build
 checks. They need no Fusion.
 
 ## Build checks
 
-After the build the add-in compares each body with the expected values from `lib/gen/`: volume at the default inputs
-(the gallery's regression pins), bounding box and point probes. At the default rounds it also compares each raw block,
-right after its rounds, with the gallery's raw block volume. Then it checks for 16 bodies with `Sphere (K)` or 13
+After the build the add-in compares the bodies with expected volumes, bounds and point probes from `lib/gen/`.
+The support volume and bounds use the dialog's support dimensions. The gallery regression volumes apply at the
+default model inputs. At the default rounds the add-in also compares each raw block, right after its rounds, with
+the gallery's raw block volume. Then it checks for 19 bodies with `Sphere (K)` or 16
 with `Spider (S)`, and reads the component tree back to verify each body belongs to its expected component. A tile
 copy whose centre of mass lands off its place stops the build with an `error` line.
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from .params import CORE_SPHERE, CORE_SPIDER, Params
+from .params import CORE_SPHERE, CORE_SPIDER, DEFAULT_SUPPORT_LAYER_HEIGHT, DEFAULT_SUPPORT_SIDE_GAP, Params
 
 
 @dataclasses.dataclass(frozen=True)
@@ -20,7 +20,7 @@ CORE_INPUT_ID = "core"
 CORE_LABEL = "Core"
 CORE_CHOICES: tuple[tuple[str, int], ...] = (("Sphere (K)", CORE_SPHERE), ("Spider (S)", CORE_SPIDER))
 
-# The gallery's length inputs in its order, with its defaults [params.go DefaultParams].
+# The gallery's length inputs in its order [params.go DefaultParams], then the support inputs.
 INPUT_SPECS: tuple[InputSpec, ...] = (
     InputSpec("radial_clearance", "Radial clearance", "radial_clearance", 0.45),
     InputSpec("side_clearance", "Side clearance", "side_clearance", 0.45),
@@ -30,6 +30,8 @@ INPUT_SPECS: tuple[InputSpec, ...] = (
     InputSpec("center_radial_gap", "Center radial gap", "center_radial_gap", 0.25),
     InputSpec("center_axial_gap", "Center axial gap", "center_axial_gap", 0.25),
     InputSpec("tile_bead", "Tile bead", "tile_bead", 0.12),
+    InputSpec("support_layer_height", "Support layer height", "support_layer_height", DEFAULT_SUPPORT_LAYER_HEIGHT),
+    InputSpec("support_side_gap", "Support side gap", "support_side_gap", DEFAULT_SUPPORT_SIDE_GAP),
 )
 
 

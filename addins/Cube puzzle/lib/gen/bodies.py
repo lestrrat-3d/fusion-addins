@@ -22,6 +22,7 @@ KEYS = "Keys"  # K core
 CORE = "Core"  # S core
 BOLTS = "Bolts"
 NUTS = "Nuts"
+SUPPORTS = "Pocket Supports"
 
 UPPER_HALF = "Upper Half"
 LOWER_HALF = "Lower Half"
@@ -38,12 +39,13 @@ NUT = "Nut -Z"
 KEY = "Key 1"
 JOINT_BOLT = "Joint Bolt 1"
 TILE_NAMES = ("Tile 1", "Tile 2", "Tile 3", "Tile 25", "Tile 26", "Tile 49")
+SUPPORT_NAMES = tuple(f"{name} Pocket Support" for name in (CORNER, EDGE, CENTER))
 
 
 def containers(core: int) -> tuple[str, ...]:
-    """Container names in the gallery's filing order."""
+    """Container names in filing order, with the add-in's supports last."""
     middle = (CORE_HALVES, KEYS) if core == CORE_SPHERE else (CORE,)
-    return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS)
+    return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS, SUPPORTS)
 
 
 def expected_bodies(core: int) -> dict[str, list[str]]:
@@ -56,6 +58,7 @@ def expected_bodies(core: int) -> dict[str, list[str]]:
     out[SLEEVES] = [SLEEVE]
     out[BOLTS] = [BOLT]
     out[NUTS] = [NUT]
+    out[SUPPORTS] = list(SUPPORT_NAMES)
     if core == CORE_SPHERE:
         out[CORE_HALVES] = [UPPER_HALF, LOWER_HALF]
         out[KEYS] = [KEY]
@@ -66,7 +69,7 @@ def expected_bodies(core: int) -> dict[str, list[str]]:
 
 
 def expected_body_count(core: int) -> int:
-    """16 for the sphere core, 13 for the spider core."""
+    """19 for the sphere core, 16 for the spider core."""
     return sum(len(v) for v in expected_bodies(core).values())
 
 
