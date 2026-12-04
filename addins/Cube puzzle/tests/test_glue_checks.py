@@ -62,7 +62,7 @@ class ChecksTest(unittest.TestCase):
     def test_count_line(self):
         self.checks.fusion.count_bodies = lambda c: 5
         fails, summary = self.run_checks()
-        self.assertEqual(fails, [("count", {"bodies": 5, "expected": 16, "result": "FAIL"})])
+        self.assertEqual(fails, [("count", {"bodies": 5, "expected": 19, "result": "FAIL"})])
         self.assertEqual(summary["fail"], 1)
 
 

@@ -10,15 +10,16 @@ from gen.validate import derive
 
 class BodiesTest(unittest.TestCase):
     def test_counts(self):
-        self.assertEqual(bodies.expected_body_count(CORE_SPHERE), 16)
-        self.assertEqual(bodies.expected_body_count(CORE_SPIDER), 13)
-        self.assertEqual(len(bodies.containers(CORE_SPHERE)), 9)
-        self.assertEqual(len(bodies.containers(CORE_SPIDER)), 8)
+        self.assertEqual(bodies.expected_body_count(CORE_SPHERE), 19)
+        self.assertEqual(bodies.expected_body_count(CORE_SPIDER), 16)
+        self.assertEqual(len(bodies.containers(CORE_SPHERE)), 10)
+        self.assertEqual(len(bodies.containers(CORE_SPIDER)), 9)
         self.assertEqual(len(bodies.TILE_NAMES), 6)
 
     def test_container_order(self):
         self.assertEqual(bodies.containers(CORE_SPHERE), (
-            "Corners", "Edges", "Centers", "Tiles", "Sleeves", "Core Halves", "Keys", "Bolts", "Nuts"))
+            "Corners", "Edges", "Centers", "Tiles", "Sleeves", "Core Halves", "Keys", "Bolts", "Nuts",
+            "Pocket Supports"))
         self.assertEqual(bodies.containers(CORE_SPIDER)[5], "Core")
 
     def test_names_unique(self):
@@ -46,7 +47,7 @@ class BodiesTest(unittest.TestCase):
         found = self._found(CORE_SPHERE)[:-1]
         found[0] = Found("Corners", ("Corner 2",), ("Extra",))
         top, results = check_tree(CORE_SPHERE, found, 2)
-        self.assertEqual(top.detail, "2 bodies outside containers; missing container Nuts")
+        self.assertEqual(top.detail, "2 bodies outside containers; missing container Pocket Supports")
         self.assertEqual(results[0].detail, "missing Corner 1; extra Corner 2; extra child Extra")
         self.assertEqual(results[-1].detail, "no component")
 
@@ -55,6 +56,8 @@ class ExpectedTest(unittest.TestCase):
     def test_pins(self):
         self.assertAlmostEqual(expected.CORNER_PIN.expect().tol, 0.522101)
         self.assertTrue(expected.at_defaults(default_params()))
+        self.assertTrue(expected.at_defaults(dataclasses.replace(default_params(), support_layer_height=0.1,
+                                                                 support_side_gap=0.8)))
 
     def test_boxes(self):
         p = default_params()

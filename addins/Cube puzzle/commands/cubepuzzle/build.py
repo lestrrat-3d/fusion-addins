@@ -23,7 +23,7 @@ import typing
 
 import adsk.fusion
 
-from ...lib.gen import bodies, expected
+from ...lib.gen import bodies, expected, supports
 from ...lib.gen.frames import IDENTITY, Axes
 from ...lib.gen.params import CORE_SPHERE, Dimensions, Frame, Params, frame_axes
 from ...lib.gen.report import Expect
@@ -114,4 +114,11 @@ def build_all(ctx: BuildContext) -> list[Built]:
     else:
         # [coreS]
         _name(parts_core.build_spider(ctx.into(bodies.CORE)), bodies.SPIDER, built)
+
+    # Deviation: the owner requested separate, removable supports in the three -Z tile pockets.
+    # The gallery print orientation uses the -Z face on the bed for all three pieces.
+    ctx.into(bodies.SUPPORTS)
+    for support in supports.pocket_supports(ctx.p):
+        body = fusion.prism(ctx, support.loop(), support.opening[2], support.height, support.name)
+        _name(body, support.name, built)
     return built

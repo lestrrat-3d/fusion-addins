@@ -85,14 +85,14 @@ class DialogTest(unittest.TestCase):
         items["placement_axis"] = _Sel("placement_axis")
         return types.SimpleNamespace(itemById=lambda i: items.get(i)), items
 
-    def test_inputs_in_gallery_order(self):
+    def test_support_inputs_follow_gallery_inputs(self):
         dialog = self._dialog()
         rec = _Recorder()
         dialog.add_inputs(rec, "Build: 0123456789ab")
-        # The placement selections come first, as in the other add-ins, then the gallery's inputs in its order.
         self.assertEqual([c[2] for c in rec.calls], [
             "Origin point", "Axis direction", "Core", "Radial clearance", "Side clearance", "Face round", "Inner round",
-            "Center inner round", "Center radial gap", "Center axial gap", "Tile bead", "", "Build: 0123456789ab",
+            "Center inner round", "Center radial gap", "Center axial gap", "Tile bead", "Support layer height",
+            "Support side gap", "", "Build: 0123456789ab",
         ])
         self.assertEqual(rec.items, [("Sphere (K)", True), ("Spider (S)", False)])
         self.assertEqual([c[1] for c in rec.calls[:2]], list(dialog.PLACEMENT_IDS))
@@ -112,6 +112,20 @@ class DialogTest(unittest.TestCase):
         p, err = dialog.read_params(self._inputs("Spider (S)")[0])
         self.assertEqual(err, "")
         self.assertEqual(p.core, CORE_SPIDER)
+
+    def test_support_values_and_validation(self):
+        dialog = self._dialog()
+        p, err = dialog.read_params(self._inputs(support_layer_height=0.1, support_side_gap=0.8)[0])
+        self.assertEqual(err, "")
+        self.assertEqual((p.support_layer_height, p.support_side_gap), (0.1, 0.8))
+        for field, label, limit in (("support_layer_height", "Support layer height", 2.05),
+                                    ("support_side_gap", "Support side gap", 5.7)):
+            for value in (0, -0.1, limit, limit + 0.1, float("nan"), float("inf")):
+                with self.subTest(field=field, value=value):
+                    inputs, _ = self._inputs(**{field: value})
+                    p, err = dialog.read_params(inputs)
+                    self.assertIsNone(p)
+                    self.assertEqual(err, f"{label} must be greater than 0 and less than {limit:g} mm")
 
     def test_gallery_messages(self):
         dialog = self._dialog()

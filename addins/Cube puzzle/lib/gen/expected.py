@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import math
 
-from . import frames, profiles
+from . import frames, profiles, supports
 from . import constants as k
 from .fasteners import (
     HEAD_DIAMETER,
@@ -55,9 +55,10 @@ RAW_CENTER = Expect(5722.8650, RAW_TOLERANCE)
 
 
 def at_defaults(p: Params) -> bool:
-    """True when every input except Core is the gallery default, so the pins apply."""
+    """True when every pinned input is at its default."""
     d = default_params()
-    return all(getattr(p, f.name) == getattr(d, f.name) for f in dataclasses.fields(p) if f.name != "core")
+    return all(getattr(p, f.name) == getattr(d, f.name) for f in dataclasses.fields(p)
+               if f.name not in ("core", "support_layer_height", "support_side_gap"))
 
 
 def rounds_at_defaults(p: Params) -> bool:
@@ -168,6 +169,9 @@ def part_table(p: Params, dm) -> dict[str, PartExpect]:
         out[bodies.KEY] = PartExpect(KEY_PIN.expect() if pins else None, key_box(0), core[bodies.KEY])
     else:
         out[bodies.SPIDER] = PartExpect(SPIDER_PIN.expect() if pins else None, SPIDER_BOX, core[bodies.SPIDER])
+    for support in supports.pocket_supports(p):
+        area = (2 * support.half) ** 2 - (4 - math.pi) * support.radius ** 2
+        out[support.name] = PartExpect(Expect(area * support.height, 0.01), support.bounds, ())
     return out
 
 

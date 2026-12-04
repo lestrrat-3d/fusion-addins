@@ -74,6 +74,9 @@ def placement_frame(origin: Vec3 | None, axis: Vec3 | None) -> Frame | None:
 CORE_SPHERE = 0  # the sphere bearing core K
 CORE_SPIDER = 1  # the printed spider core S
 
+DEFAULT_SUPPORT_LAYER_HEIGHT = 0.2  # mm
+DEFAULT_SUPPORT_SIDE_GAP = 1.0  # mm per side
+
 
 def core_name(kind: int) -> str:
     """"sphere" or "spider"; other values "CoreKind(n)" [params.go CoreKind.String]."""
@@ -86,7 +89,7 @@ def core_name(kind: int) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class Params:
-    """The gallery's inputs, in its order. Lengths in mm."""
+    """The gallery's inputs in its order, followed by add-in inputs. Lengths in mm."""
 
     core: int = CORE_SPHERE
     radial_clearance: float = 0.45
@@ -100,6 +103,9 @@ class Params:
     # Deviation: not a gallery input. None builds the cube at the design origin in the gallery's pose; a Frame places
     # the whole cube (docs/cubepuzzle/directives.md in decad-converter).
     placement: Frame | None = None
+    # Deviation: the owner requested removable supports for the three bed-facing pockets.
+    support_layer_height: float = DEFAULT_SUPPORT_LAYER_HEIGHT
+    support_side_gap: float = DEFAULT_SUPPORT_SIDE_GAP
 
 
 def default_params() -> Params:
