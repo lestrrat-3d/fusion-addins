@@ -12,7 +12,7 @@ ADDIN_NAME = os.path.basename(os.path.dirname(__file__))
 COMPANY_NAME = "lestrrat3d"
 CMD_ID = f"{COMPANY_NAME}_cubepuzzle_create"
 CMD_NAME = "Cube puzzle"
-CMD_DESCRIPTION = "Builds the decad-gallery 3 x 3 twisty cube puzzle."
+CMD_DESCRIPTION = "Builds a lower-layer sample of the decad-gallery Cube puzzle with the selected core."
 WORKSPACE_ID = "FusionSolidEnvironment"
 PANEL_ID = "SolidCreatePanel"
 # Empty: the button goes at the end of the Create panel.

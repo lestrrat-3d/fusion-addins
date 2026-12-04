@@ -227,5 +227,3 @@ def build_spider(ctx: BuildContext) -> adsk.fusion.BRepBody:
     if not spider.isSolid:
         raise fusion.BuildError("spider: result is not a solid")
     return spider
-
-

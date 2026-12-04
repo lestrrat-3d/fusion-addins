@@ -63,5 +63,3 @@ def nut(ctx: BuildContext, site: Site, what: str) -> adsk.fusion.BRepBody:
     for side, upper in (("lower", False), ("upper", True)):
         nut = fusion.cut_revolve(ctx, XZ, fasteners.nut_chamfer_section(upper), nut, f"{what} {side} chamfer")
     return fusion.move(ctx, nut, site.nut_axes(), f"{what} move")
-
-
