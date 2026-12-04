@@ -22,7 +22,6 @@ KEYS = "Keys"  # K core
 CORE = "Core"  # S core
 BOLTS = "Bolts"
 NUTS = "Nuts"
-SUPPORTS = "Pocket Supports"
 
 UPPER_HALF = "Upper Half"
 LOWER_HALF = "Lower Half"
@@ -39,26 +38,28 @@ NUT = "Nut -Z"
 KEY = "Key 1"
 JOINT_BOLT = "Joint Bolt 1"
 TILE_NAMES = ("Tile 1", "Tile 2", "Tile 3", "Tile 25", "Tile 26", "Tile 49")
-SUPPORT_NAMES = tuple(f"{name} Pocket Support" for name in (CORNER, EDGE, CENTER))
+CORNER_SUPPORT = f"{CORNER} Pocket Support"
+EDGE_SUPPORT = f"{EDGE} Pocket Support"
+CENTER_SUPPORT = f"{CENTER} Pocket Support"
+SUPPORT_NAMES = (CORNER_SUPPORT, EDGE_SUPPORT, CENTER_SUPPORT)
 
 
 def containers(core: int) -> tuple[str, ...]:
-    """Container names in filing order, with the add-in's supports last."""
+    """Container names in filing order."""
     middle = (CORE_HALVES, KEYS) if core == CORE_SPHERE else (CORE,)
-    return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS, SUPPORTS)
+    return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS)
 
 
 def expected_bodies(core: int) -> dict[str, list[str]]:
     """Body names per container, in container order and build order."""
     out: dict[str, list[str]] = {c: [] for c in containers(core)}
-    out[CORNERS] = [CORNER]
-    out[EDGES] = [EDGE]
-    out[CENTERS] = [CENTER]
+    out[CORNERS] = [CORNER, CORNER_SUPPORT]
+    out[EDGES] = [EDGE, EDGE_SUPPORT]
+    out[CENTERS] = [CENTER, CENTER_SUPPORT]
     out[TILES] = list(TILE_NAMES)
     out[SLEEVES] = [SLEEVE]
     out[BOLTS] = [BOLT]
     out[NUTS] = [NUT]
-    out[SUPPORTS] = list(SUPPORT_NAMES)
     if core == CORE_SPHERE:
         out[CORE_HALVES] = [UPPER_HALF, LOWER_HALF]
         out[KEYS] = [KEY]

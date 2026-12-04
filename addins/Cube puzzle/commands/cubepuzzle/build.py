@@ -115,10 +115,11 @@ def build_all(ctx: BuildContext) -> list[Built]:
         # [coreS]
         _name(parts_core.build_spider(ctx.into(bodies.CORE)), bodies.SPIDER, built)
 
-    # Deviation: the owner requested separate, removable supports in the three -Z tile pockets.
-    # The gallery print orientation uses the -Z face on the bed for all three pieces.
-    ctx.into(bodies.SUPPORTS)
+    # Deviation: each -Z pocket has a removable support body in the same component as its piece.
+    # Build supports after the pieces so the pocket cuts are already complete.
+    containers = bodies.container_of(ctx.p.core)
     for support in supports.pocket_supports(ctx.p):
-        body = fusion.prism(ctx, support.loop(), support.opening[2], support.height, support.name)
+        body = fusion.prism(ctx.into(containers[support.name]), support.loop(), support.opening[2],
+                            support.height, support.name)
         _name(body, support.name, built)
     return built
