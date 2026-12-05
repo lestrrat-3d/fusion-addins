@@ -14,7 +14,7 @@ See [the fusion-addins README](../../README.md).
 ## Tests
 
 From the `fusion-addins` root, run `python3 -m unittest discover -s "addins/Torsion spring/tests"`. The tests cover
-input validation, derived pitch and helix endpoint handling without Fusion.
+input validation, dialog unit conversion, derived pitch and helix endpoint handling without Fusion.
 
 ## Build checks
 
