@@ -92,11 +92,14 @@ def build(design, p):
         require(base.bodies.count == 3, "find persisted centerline wires")
         wires = [require(base.bodies.item(i), "read persisted centerline wire") for i in range(3)]
         edges = [require(wire.edges.item(0), "read centerline edge") for wire in wires]
+        _, _, persisted_tangent, _ = sample(edges[1])
+        require((persisted_tangent.y < 0) == p.left_hand, "verify persisted helix winding")
         curves = adsk.core.ObjectCollection.create()
         for edge in edges:
             require(curves.add(edge), "collect path edge")
         path = require(comp.features.createPath(curves, False), "create connected sweep path")
 
+        # The section follows the path because Fusion needs the leg to define its normal plane; see deviations.md.
         # The lower wire's edge orientation is implementation-defined; select the tip end by position.
         ev = edges[0].evaluator
         ok, lo, hi = ev.getParameterExtents()
