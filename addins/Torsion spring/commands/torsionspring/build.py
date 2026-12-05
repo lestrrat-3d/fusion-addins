@@ -84,10 +84,13 @@ def build(design, p):
         base = require(comp.features.baseFeatures.add(), "create path base feature")
         require(base.startEdit(), "edit path base feature")
         try:
-            wires = [require(comp.bRepBodies.add(wire, base), "persist centerline wire")
-                     for wire in (lower, helix, upper)]
+            for wire in (lower, helix, upper):
+                require(comp.bRepBodies.add(wire, base), "persist centerline wire")
         finally:
             require(base.finishEdit(), "finish path base feature")
+        # Source bodies returned while editing are replaced by result bodies after finishing the base feature.
+        require(base.bodies.count == 3, "find persisted centerline wires")
+        wires = [require(base.bodies.item(i), "read persisted centerline wire") for i in range(3)]
         edges = [require(wire.edges.item(0), "read centerline edge") for wire in wires]
         curves = adsk.core.ObjectCollection.create()
         for edge in edges:
