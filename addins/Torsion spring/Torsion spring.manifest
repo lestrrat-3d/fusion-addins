@@ -1,0 +1,11 @@
+{
+    "autodeskProduct": "Fusion",
+    "type": "addin",
+    "id": "a07789bd-a083-42e1-b59a-bd90567f8411",
+    "author": "lestrrat-3d",
+    "description": {"": "Torsion spring from decad-gallery models/torsionspring"},
+    "version": "",
+    "runOnStartup": false,
+    "supportedOS": "windows|mac",
+    "editEnabled": true
+}
