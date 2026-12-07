@@ -1,5 +1,7 @@
 import json
 import re
+import subprocess
+import sys
 import unittest
 
 from tests.support import ROOT, deploy, fp, scratch_dir
@@ -57,6 +59,18 @@ class AddinInvariantsTest(unittest.TestCase):
         for d in dirs:
             with self.subTest(addin=d.name):
                 self.assertEqual(deploy.check(d, scratch)[0], [])
+
+    def test_cube_sliding_kit_survives_regeneration(self):
+        cube = ADDINS_DIR / "Cube puzzle"
+        self.assertIn("commands/cubepuzzle/parts_sliding.py", deploy.bundle_sources(cube))
+        # Keep invoking these regressions if a regeneration replaces the add-in test directory.
+        run = subprocess.run([
+            sys.executable, "-m", "unittest",
+            "test_glue_build.BuildTest.test_containers_pieces_tiles_stacks",
+            "test_glue_build.BuildTest.test_sliding_kit_checks_both_cores_in_the_placed_cube",
+            "test_glue_dialog.DialogTest.test_trial_defaults_to_sliding_but_stock_is_available",
+        ], cwd=cube / "tests", capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-4000:])
 
     def test_geometry_has_no_adsk_import(self):
         dirs = addin_dirs()

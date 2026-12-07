@@ -1,7 +1,9 @@
 # Cube puzzle
 
 A Fusion add-in that builds adjacent corner, edge and center pieces from the lower (-Z) layer of the decad-gallery
-Cube puzzle. Each piece component contains the piece and its removable -Z pocket support as separate bodies.
+Cube puzzle. Stock mode builds each piece with its removable -Z pocket support. At default piece dimensions,
+`Sliding joints` builds the edge and corner as separate caps and carriers in their seated positions. The center
+stays one piece with its removable pocket support in either mode.
 The add-in also builds six tiles and the -Z center's sleeve, M2 x 18 bolt and M2 nut. Choose
 `Sphere (K)` for both core halves, a seam key and an M2 x 25 joint bolt, or `Spider (S)` for a one-piece core.
 The optional `Origin point` and `Axis direction` selections place the cube's center and set its +Z direction.
@@ -12,6 +14,8 @@ Gallery revision: 17e53a32806ed3e5398b2ea245c8b31944d8c288 (`GALLERY_REVISION` i
 
 The add-in translates decad-gallery at this commit: `models/cubepuzzle`, and the M2 bolt and nut of `models/fastener`
 that it builds from through `internal/m2fastener`.
+The sliding joints use the [revision 5 edge](https://github.com/lestrrat-3d/decad-gallery/commit/64f2fa7a68021014d0b5b2c377186c130d19afa0)
+and [revision 1 corner](https://github.com/lestrrat-3d/decad-gallery/commit/5c4b1a85571bb615b33f853f2b6bd6b5b14b7579).
 
 ## Install
 
@@ -35,13 +39,14 @@ the gallery's raw block volume. Then it checks for 19 bodies with `Sphere (K)` o
 with `Spider (S)`, and reads the component tree back to verify each body belongs to its expected component. A tile
 copy whose centre of mass lands off its place stops the build with an `error` line.
 
-Text Commands shows only these lines: `cubepuzzle fingerprint <64 hex>` and `cubepuzzle gallery <40 hex>` when the
+Text Commands shows `cubepuzzle fingerprint <64 hex>` and `cubepuzzle gallery <40 hex>` when the
 add-in starts, one `summary` line with `bodies`, `expected`, `pass`, `fail` and `seconds` after a build, a `fallback`
 line when Fusion refuses a junction round (the junction stays sharp) or a raw block's inner round (the block is
 rebuilt with sharp plan corners), and an `error` line when a step fails, including a teardrop roof chamfer whose cap
 area matches neither closed form. A failed check adds one line with `result=FAIL` (`volume`, `body`, `bounds`,
 `probes`, `probe`, `count`, `containers` or `container`); a passing check adds nothing. A `cut` line with
-`result=FAIL` means a cut removed no material. The add-in writes no log file.
+`result=FAIL` means a cut removed no material. In sliding mode, each `sliding_part` line reports the solid
+status, shell count, volume and bounds of a cap or carrier. The add-in writes no log file.
 
 ## License
 
