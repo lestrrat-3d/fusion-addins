@@ -44,6 +44,12 @@ def run_all(ctx: BuildContext, built: list[tuple[str, adsk.fusion.BRepBody]], se
     for name, body in built:
         exp = table[name]
         solid, volume, bbox = fusion.body_report(body)
+        sliding_part = name in bodies.SLIDING_NAMES
+        if sliding_part:
+            shells = body.shells.count
+            log.write("sliding_part", [("name", name), ("solid", solid), ("shells", shells),
+                                       ("volume_mm3", volume), ("bounds_mm", bbox)])
+            tally(shells == 1)
         vol_ok = solid and (exp.volume is None or within(volume, exp.volume))
         if not vol_ok:
             log.write("body", [("name", name), ("solid", solid), ("volume_mm3", volume),
@@ -51,7 +57,8 @@ def run_all(ctx: BuildContext, built: list[tuple[str, adsk.fusion.BRepBody]], se
                                ("tol_mm3", exp.volume.tol if exp.volume else 0.0), ("result", "FAIL")])
         tally(vol_ok)
         if exp.box is not None:
-            box_ok = expected.box_matches(typing.cast(expected.BoxT, bbox), exp.box)
+            tol = expected.SLIDING_BOX_TOLERANCE if sliding_part else expected.BOX_TOLERANCE
+            box_ok = expected.box_matches(typing.cast(expected.BoxT, bbox), exp.box, tol)
             if not box_ok:
                 log.write("bounds", [("name", name), ("bounds", bbox), ("expected", exp.box), ("result", "FAIL")])
             tally(box_ok)
@@ -69,7 +76,7 @@ def run_all(ctx: BuildContext, built: list[tuple[str, adsk.fusion.BRepBody]], se
                 log.write("probe", [("name", name), ("detail", line), ("result", "FAIL")])
             tally(not failures)
 
-    want_count = bodies.expected_body_count(ctx.p.core)
+    want_count = bodies.expected_body_count(ctx.p.core, ctx.p.sliding_joints)
     count = fusion.count_bodies(ctx.top)
     if count != want_count:
         log.write("count", [("bodies", count), ("expected", want_count), ("result", "FAIL")])
@@ -88,7 +95,7 @@ def _container_checks(ctx: BuildContext) -> tuple[int, int]:
 
     # Deviation: stands in for the gallery's VerifyContainers (docs/cubepuzzle/deviations.md in decad-converter)."""
     top_bodies, found = fusion.component_tree(ctx.top)
-    top, results = bodies.check_tree(ctx.p.core, found, top_bodies)
+    top, results = bodies.check_tree(ctx.p.core, found, top_bodies, ctx.p.sliding_joints)
     passed = failed = 0
     if not top.ok:
         ctx.log.write("containers", [("component", ctx.top.name), ("bodies", top.bodies), ("detail", top.detail),

@@ -106,11 +106,20 @@ class Params:
     # Deviation: the owner requested removable supports for the three bed-facing pockets.
     support_layer_height: float = DEFAULT_SUPPORT_LAYER_HEIGHT
     support_side_gap: float = DEFAULT_SUPPORT_SIDE_GAP
+    sliding_joints: bool = False
 
 
 def default_params() -> Params:
     """[params.go DefaultParams] The sphere core."""
     return Params()
+
+
+def has_default_piece_geometry(p: Params) -> bool:
+    """The fitted split depends on the default piece and tile dimensions."""
+    defaults = default_params()
+    return dataclasses.replace(p, core=defaults.core, placement=None, sliding_joints=False,
+                               support_layer_height=defaults.support_layer_height,
+                               support_side_gap=defaults.support_side_gap) == defaults
 
 
 @dataclasses.dataclass(frozen=True)

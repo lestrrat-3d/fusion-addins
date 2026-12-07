@@ -59,6 +59,28 @@ class EntryTest(unittest.TestCase):
                 entry.command_input_changed(args)
         focus.assert_called_once_with(args.inputs, args.input)
 
+    def test_kit_trial_refuses_a_saved_or_nonblank_document(self):
+        with _glue() as (entry, build):
+            document = mock.Mock()
+            entry.app.activeDocument = document
+            design = entry.adsk.fusion.Design.cast.return_value
+            design.parentDocument = document
+            design.designType = entry.adsk.fusion.DesignTypes.ParametricDesignType
+            design.rootComponent.bRepBodies.count = 0
+            design.rootComponent.occurrences.count = 0
+            design.rootComponent.sketches.count = 0
+            with (mock.patch.object(entry.config, "IS_KIT_TRIAL", True),
+                  mock.patch.object(entry.dialog, "read_params", return_value=(default_params(), "")),
+                  mock.patch.object(build, "build_cube") as build_cube):
+                for saved, history in ((True, 0), (False, 1), (False, 0)):
+                    with self.subTest(saved=saved, history=history):
+                        document.isSaved = saved
+                        design.timeline.count = history
+                        args = types.SimpleNamespace(command=mock.Mock(), executeFailed=False, executeFailedMessage="")
+                        entry.command_execute(args)
+                        self.assertEqual(args.executeFailed, bool(saved or history))
+                build_cube.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

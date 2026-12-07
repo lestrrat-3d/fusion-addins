@@ -9,12 +9,14 @@ import html
 import adsk.core
 import adsk.fusion
 
+from ... import config
 from ...lib.gen.inputs import CORE_CHOICES, CORE_INPUT_ID, CORE_LABEL, INPUT_SPECS, core_from_label, params_from_values
 from ...lib.gen.params import Params, Vec3, placement_frame
 from ...lib.gen.validate import ValidationError, derive
 
 STATUS_ID = "status"
 BUILD_ID = "build"
+SLIDING_ID = "sliding_joints"
 ORIGIN_ID = "placement_origin"
 AXIS_ID = "placement_axis"
 # The placement selections in dialog order. Once one has a selection, the next one takes focus.
@@ -51,6 +53,7 @@ def add_inputs(inputs: adsk.core.CommandInputs, build_label: str) -> None:
     core = inputs.addDropDownCommandInput(CORE_INPUT_ID, CORE_LABEL, adsk.core.DropDownStyles.TextListDropDownStyle)
     for i, (label, _) in enumerate(CORE_CHOICES):
         core.listItems.add(label, i == 0)
+    inputs.addBoolValueInput(SLIDING_ID, "Sliding joints", True, "", config.IS_KIT_TRIAL)
     for spec in INPUT_SPECS:
         inputs.addValueInput(spec.id, spec.label, "mm", adsk.core.ValueInput.createByString(f"{spec.default} mm"))
     inputs.addTextBoxCommandInput(STATUS_ID, "", "", 2, True)
@@ -142,8 +145,9 @@ def read_params(inputs: adsk.core.CommandInputs) -> tuple[Params | None, str]:
         # Value inputs return database units: centimeters for lengths.
         values[spec.id] = vin.value * _MM_PER_CM
     p = params_from_values(core_from_label(item.name), values)
+    sliding = adsk.core.BoolValueCommandInput.cast(inputs.itemById(SLIDING_ID))
     try:
-        p = dataclasses.replace(p, placement=read_placement(inputs))
+        p = dataclasses.replace(p, placement=read_placement(inputs), sliding_joints=sliding.value)
     except ValueError as e:
         return None, str(e)
     try:

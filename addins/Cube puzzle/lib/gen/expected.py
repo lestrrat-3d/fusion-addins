@@ -28,6 +28,7 @@ BoxT = tuple[float, float, float, float, float, float]
 PIN_TOLERANCE = 0.5  # the gallery's `|V - pin| <= bound + 0.5`
 RAW_TOLERANCE = 0.5  # raw blocks; the gallery's bound + 5e-4 does not carry over to Fusion's blends
 BOX_TOLERANCE = 0.01
+SLIDING_BOX_TOLERANCE = 0.05  # the gallery print references are tessellated
 
 
 @dataclasses.dataclass(frozen=True)
@@ -58,7 +59,7 @@ def at_defaults(p: Params) -> bool:
     """True when every pinned input is at its default."""
     d = default_params()
     return all(getattr(p, f.name) == getattr(d, f.name) for f in dataclasses.fields(p)
-               if f.name not in ("core", "support_layer_height", "support_side_gap"))
+               if f.name not in ("core", "support_layer_height", "support_side_gap", "sliding_joints"))
 
 
 def rounds_at_defaults(p: Params) -> bool:
@@ -154,6 +155,16 @@ def part_table(p: Params, dm) -> dict[str, PartExpect]:
     )
     for name, pin, box, ps in families:
         out[name] = PartExpect(pin.expect() if pins else None, box, ps)
+    if p.sliding_joints:
+        del out[bodies.CORNER], out[bodies.EDGE]
+        # Bounds from gallery revisions 5 and 1, with their mesh vertices restored to the seated cube frame.
+        split_boxes = {
+            bodies.CORNER_CAP: (-28.5, -28.5, -28.5, -10.0, -10.0, -10.0),
+            bodies.CORNER_CARRIER: (-26.6915, -26.6913, -26.6915, -5.0, -5.0, -5.0),
+            bodies.EDGE_CAP: (-9.25, -28.5, -28.5, 9.25, -9.8388, -9.8389),
+            bodies.EDGE_CARRIER: (-9.25, -26.2235, -26.2237, 9.25, -5.0, -5.0),
+        }
+        out.update((name, PartExpect(None, box, ())) for name, box in split_boxes.items())
     tile = tile_box(p)
     for name, a in zip(bodies.TILE_NAMES, tile_frames(), strict=True):
         out[name] = PartExpect(None, moved_box(tile, a), _moved_probes(probes.TILE, a))

@@ -32,7 +32,7 @@ class Support:
 
 
 def pocket_supports(p: Params) -> tuple[Support, ...]:
-    """One prism per -Z pocket, in cube coordinates. The print axis for all three pieces is +Z."""
+    """Stock -Z pocket supports, or just the center support with sliding pieces."""
     gap = p.support_side_gap
     half = POCKET_HALF - gap
     # Offset the narrow pocket outline inward. The snap groove only enlarges the cut, so the prism
@@ -43,4 +43,5 @@ def pocket_supports(p: Params) -> tuple[Support, ...]:
     return tuple(
         Support(name, next(pose.center for pose in pockets if pose.normal == (0.0, 0.0, -1.0)), half, radius, height)
         for name, pockets in zip(bodies.SUPPORT_NAMES, piece_poses, strict=True)
+        if not p.sliding_joints or name == bodies.CENTER_SUPPORT
     )

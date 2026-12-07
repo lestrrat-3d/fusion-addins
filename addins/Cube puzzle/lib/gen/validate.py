@@ -42,7 +42,7 @@ from .constants import (
 from .fasteners import Site
 from .frames import Vec3
 from .junctions import j1_loop, lobe_round
-from .params import CORE_SPHERE, CORE_SPIDER, Dimensions, Params, frame_is_valid
+from .params import CORE_SPHERE, CORE_SPIDER, Dimensions, Params, frame_is_valid, has_default_piece_geometry
 from .report import fmt_num
 
 
@@ -82,6 +82,8 @@ def validate(p: Params) -> None:
         raise ValidationError(f"Support layer height must be greater than 0 and less than {POCKET_DEPTH:g} mm")
     if not 0 < p.support_side_gap < POCKET_HALF:
         raise ValidationError(f"Support side gap must be greater than 0 and less than {POCKET_HALF:g} mm")
+    if p.sliding_joints and not has_default_piece_geometry(p):
+        raise ValidationError("Sliding joints require default piece dimensions. Turn off Sliding joints for stock.")
 
 
 def pocket_margin(p: Params) -> float:
