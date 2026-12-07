@@ -31,6 +31,11 @@ SPIDER = "Spider"
 # (docs/cubepuzzle/deviations.md in decad-converter).
 CORNER = "Corner 1"
 EDGE = "Edge 1"
+CORNER_CAP = "Corner Cap"
+CORNER_CARRIER = "Corner Carrier"
+EDGE_CAP = "Edge Cap"
+EDGE_CARRIER = "Edge Carrier"
+SLIDING_NAMES = (CORNER_CAP, CORNER_CARRIER, EDGE_CAP, EDGE_CARRIER)
 CENTER = "Center -Z"
 SLEEVE = "Sleeve -Z"
 BOLT = "Bolt -Z"
@@ -50,11 +55,11 @@ def containers(core: int) -> tuple[str, ...]:
     return (CORNERS, EDGES, CENTERS, TILES, SLEEVES) + middle + (BOLTS, NUTS)
 
 
-def expected_bodies(core: int) -> dict[str, list[str]]:
+def expected_bodies(core: int, sliding_joints: bool = False) -> dict[str, list[str]]:
     """Body names per container, in container order and build order."""
     out: dict[str, list[str]] = {c: [] for c in containers(core)}
-    out[CORNERS] = [CORNER, CORNER_SUPPORT]
-    out[EDGES] = [EDGE, EDGE_SUPPORT]
+    out[CORNERS] = [CORNER_CAP, CORNER_CARRIER] if sliding_joints else [CORNER, CORNER_SUPPORT]
+    out[EDGES] = [EDGE_CAP, EDGE_CARRIER] if sliding_joints else [EDGE, EDGE_SUPPORT]
     out[CENTERS] = [CENTER, CENTER_SUPPORT]
     out[TILES] = list(TILE_NAMES)
     out[SLEEVES] = [SLEEVE]
@@ -69,14 +74,14 @@ def expected_bodies(core: int) -> dict[str, list[str]]:
     return out
 
 
-def expected_body_count(core: int) -> int:
+def expected_body_count(core: int, sliding_joints: bool = False) -> int:
     """19 for the sphere core, 16 for the spider core."""
-    return sum(len(v) for v in expected_bodies(core).values())
+    return sum(len(v) for v in expected_bodies(core, sliding_joints).values())
 
 
-def container_of(core: int) -> dict[str, str]:
+def container_of(core: int, sliding_joints: bool = False) -> dict[str, str]:
     """Body name -> its container."""
-    return {b: c for c, names in expected_bodies(core).items() for b in names}
+    return {b: c for c, names in expected_bodies(core, sliding_joints).items() for b in names}
 
 
 _NUMBERED = re.compile(r" \(\d+\)$")
@@ -113,7 +118,8 @@ def _names(label: str, names: list[str]) -> str:
     return text
 
 
-def check_tree(core: int, found: list[Found], top_bodies: int) -> tuple[ContainerResult, list[ContainerResult]]:
+def check_tree(core: int, found: list[Found], top_bodies: int, sliding_joints: bool = False
+               ) -> tuple[ContainerResult, list[ContainerResult]]:
     """The top-level result, then one result per container [VerifyContainers].
 
     Top: no body directly in the top component, and its children are exactly the container names, once each."""
@@ -134,7 +140,7 @@ def check_tree(core: int, found: list[Found], top_bodies: int) -> tuple[Containe
         parts.append(_names("duplicate container", duplicate))
     top = ContainerResult("", top_bodies, 0, not parts, "; ".join(parts))
 
-    want_bodies = expected_bodies(core)
+    want_bodies = expected_bodies(core, sliding_joints)
     results: list[ContainerResult] = []
     for name in names:
         want = want_bodies[name]

@@ -82,6 +82,15 @@ def command_execute(args: adsk.core.CommandEventArgs):
         args.executeFailed = True
         args.executeFailedMessage = "open a design first"
         return
+    if config.IS_KIT_TRIAL:
+        root = design.rootComponent
+        document = app.activeDocument
+        if (document is None or document != design.parentDocument or document.isSaved
+                or root.bRepBodies.count or root.occurrences.count or root.sketches.count
+                or design.designType != adsk.fusion.DesignTypes.ParametricDesignType or design.timeline.count):
+            args.executeFailed = True
+            args.executeFailedMessage = "Open a new blank parametric design for the Cube puzzle Kit Trial."
+            return
     try:
         build.build_cube(design, p, log)
     except Exception as e:

@@ -1,8 +1,8 @@
 # fusion-addins
 
-Autodesk Fusion add-ins generated from [decad-gallery](https://github.com/lestrrat-3d/decad-gallery) models. Each
-add-in is one folder under `addins/`. Do not edit the code in those folders by hand, because it is generated and gets
-overwritten. `lib/addinkit/` holds runtime code shared by every add-in. Its `general_utils.py` and `event_utils.py`
+Autodesk Fusion add-ins translated from [decad-gallery](https://github.com/lestrrat-3d/decad-gallery) models. Each
+checked-in translation lives in its own folder under `addins/`. Update that translation and its tests together
+when taking changes from the gallery. `lib/addinkit/` holds runtime code shared by every add-in. Its `general_utils.py` and `event_utils.py`
 come from Autodesk's add-in template and keep Autodesk's copyright notice.
 
 ## Add-ins
@@ -81,6 +81,13 @@ every problem it finds. It exits with 1 when there are problems and prints each 
 - a manifest without a lowercase UUID `id`, or with a non-empty `version`.
 
 On success it prints the file counts and the fingerprint.
+
+## Regenerate the Cube puzzle add-in
+
+Use the [Cube puzzle gallery revisions](addins/Cube%20puzzle/README.md#gallery-revision) when updating the
+translation. Carry forward `commands/cubepuzzle/parts_sliding.py`, the sliding and stock command paths,
+and their tests. The root test suite checks the shipped module and runs both Cube puzzle mode regressions
+even if regeneration replaces the add-in's own test folder.
 
 ## Tests
 

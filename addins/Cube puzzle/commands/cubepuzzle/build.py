@@ -28,7 +28,7 @@ from ...lib.gen.frames import IDENTITY, Axes
 from ...lib.gen.params import CORE_SPHERE, Dimensions, Frame, Params, frame_axes
 from ...lib.gen.report import Expect
 from ...lib.gen.validate import derive
-from . import checks, fusion, parts_core, parts_pieces, parts_stacks
+from . import checks, fusion, parts_core, parts_pieces, parts_sliding, parts_stacks
 
 
 class Log(typing.Protocol):
@@ -85,8 +85,16 @@ def build_all(ctx: BuildContext) -> list[Built]:
     built: list[Built] = []
     # [Build] The canonical tile, then the canonical corner, edge and center, each in its container.
     tile = parts_pieces.build_tile(ctx.into(bodies.TILES))
-    _name(parts_pieces.build_corner(ctx.into(bodies.CORNERS)), bodies.CORNER, built)
-    _name(parts_pieces.build_edge(ctx.into(bodies.EDGES)), bodies.EDGE, built)
+    if ctx.p.sliding_joints:
+        corner_cap, corner_carrier = parts_sliding.build_assembled_corner(ctx.into(bodies.CORNERS))
+        _name(corner_cap, bodies.CORNER_CAP, built)
+        _name(corner_carrier, bodies.CORNER_CARRIER, built)
+        edge_cap, edge_carrier = parts_sliding.build_assembled_edge(ctx.into(bodies.EDGES))
+        _name(edge_cap, bodies.EDGE_CAP, built)
+        _name(edge_carrier, bodies.EDGE_CARRIER, built)
+    else:
+        _name(parts_pieces.build_corner(ctx.into(bodies.CORNERS)), bodies.CORNER, built)
+        _name(parts_pieces.build_edge(ctx.into(bodies.EDGES)), bodies.EDGE, built)
     _name(parts_pieces.build_center(ctx.into(bodies.CENTERS)), bodies.CENTER, built)
 
     # Move the canonical tile into the last pocket so no tile stays at the origin.
@@ -115,9 +123,8 @@ def build_all(ctx: BuildContext) -> list[Built]:
         # [coreS]
         _name(parts_core.build_spider(ctx.into(bodies.CORE)), bodies.SPIDER, built)
 
-    # Deviation: each -Z pocket has a removable support body in the same component as its piece.
-    # Build supports after the pieces so the pocket cuts are already complete.
-    containers = bodies.container_of(ctx.p.core)
+    # Stock bodies keep their -Z pocket supports. Sliding caps print separately, so only the center needs its prism.
+    containers = bodies.container_of(ctx.p.core, ctx.p.sliding_joints)
     for support in supports.pocket_supports(ctx.p):
         body = fusion.prism(ctx.into(containers[support.name]), support.loop(), support.opening[2],
                             support.height, support.name)

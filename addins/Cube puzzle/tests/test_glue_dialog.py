@@ -59,6 +59,10 @@ class _Recorder:
     def addValueInput(self, input_id, label, units, value):
         self.calls.append(("value", input_id, label))
 
+    def addBoolValueInput(self, input_id, label, checkbox, resource, value):
+        self.calls.append(("bool", input_id, label))
+        self.sliding_default = value
+
     def addTextBoxCommandInput(self, input_id, label, text, rows, read_only):
         self.calls.append(("text", input_id, text))
 
@@ -70,6 +74,7 @@ class DialogTest(unittest.TestCase):
         adsk = mock.MagicMock()
         adsk.core.ValueCommandInput.cast = lambda x: x
         adsk.core.DropDownCommandInput.cast = lambda x: x
+        adsk.core.BoolValueCommandInput.cast = lambda x: x
         adsk.core.SelectionCommandInput.cast = lambda x: x
         fakes = {"adsk": adsk, "adsk.core": adsk.core, "adsk.fusion": adsk.fusion}
         with mock.patch.dict(sys.modules, fakes), mock.patch.object(sys, "path", [_ADDINS] + sys.path):
@@ -81,6 +86,7 @@ class DialogTest(unittest.TestCase):
         # Fusion hands back centimeters for lengths.
         items = {s.id: _Input(s.id, overrides.get(s.id, s.default) / 10.0) for s in INPUT_SPECS}
         items["core"] = _Drop(core)
+        items["sliding_joints"] = _Input("sliding_joints", overrides.get("sliding_joints", False))
         items["placement_origin"] = _Sel("placement_origin")
         items["placement_axis"] = _Sel("placement_axis")
         return types.SimpleNamespace(itemById=lambda i: items.get(i)), items
@@ -90,11 +96,13 @@ class DialogTest(unittest.TestCase):
         rec = _Recorder()
         dialog.add_inputs(rec, "Build: 0123456789ab")
         self.assertEqual([c[2] for c in rec.calls], [
-            "Origin point", "Axis direction", "Core", "Radial clearance", "Side clearance", "Face round", "Inner round",
+            "Origin point", "Axis direction", "Core", "Sliding joints", "Radial clearance", "Side clearance",
+            "Face round", "Inner round",
             "Center inner round", "Center radial gap", "Center axial gap", "Tile bead", "Support layer height",
             "Support side gap", "", "Build: 0123456789ab",
         ])
         self.assertEqual(rec.items, [("Sphere (K)", True), ("Spider (S)", False)])
+        self.assertFalse(rec.sliding_default)
         self.assertEqual([c[1] for c in rec.calls[:2]], list(dialog.PLACEMENT_IDS))
         # Both selections are optional and take at most one entity; the origin has the focus first.
         for sel in rec.selections.values():
@@ -112,6 +120,21 @@ class DialogTest(unittest.TestCase):
         p, err = dialog.read_params(self._inputs("Spider (S)")[0])
         self.assertEqual(err, "")
         self.assertEqual(p.core, CORE_SPIDER)
+
+    def test_trial_defaults_to_sliding_but_stock_is_available(self):
+        dialog = self._dialog()
+        rec = _Recorder()
+        with mock.patch.object(dialog.config, "IS_KIT_TRIAL", True):
+            dialog.add_inputs(rec, "Build: 0123456789ab")
+            self.assertTrue(rec.sliding_default)
+            sliding, err = dialog.read_params(self._inputs(core="Spider (S)", sliding_joints=True)[0])
+            self.assertEqual(err, "")
+            self.assertTrue(sliding.sliding_joints)
+            stock, err = dialog.read_params(self._inputs(side_clearance=0.5)[0])
+            self.assertEqual(err, "")
+            self.assertFalse(stock.sliding_joints)
+            _, err = dialog.read_params(self._inputs(sliding_joints=True, side_clearance=0.5)[0])
+            self.assertIn("Turn off Sliding joints", err)
 
     def test_support_values_and_validation(self):
         dialog = self._dialog()

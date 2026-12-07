@@ -6,7 +6,7 @@ import unittest
 
 import _glue
 from gen import bodies, expected, frames, placement
-from gen.params import CORE_SPIDER, Frame, default_params, frame_axes, placement_frame
+from gen.params import CORE_SPHERE, CORE_SPIDER, Frame, default_params, frame_axes, placement_frame
 from gen.validate import derive
 
 
@@ -89,6 +89,7 @@ class BuildTest(unittest.TestCase):
             rec.ctx = ctx
             self.order.append(what)
             b = _glue.Body(what)
+            b.shells = types.SimpleNamespace(count=1)
             ctx.comp.bodies.append(b)
             ctx.comp.refresh()
             return b
@@ -96,6 +97,10 @@ class BuildTest(unittest.TestCase):
         pieces = self.build.parts_pieces
         for fn in ("build_tile", "build_corner", "build_edge", "build_center"):
             setattr(pieces, fn, lambda ctx, fn=fn: body_in(ctx, fn))
+        self.build.parts_sliding.build_assembled_corner = lambda ctx: (
+            body_in(ctx, "corner cap"), body_in(ctx, "corner carrier"))
+        self.build.parts_sliding.build_assembled_edge = lambda ctx: (
+            body_in(ctx, "edge cap"), body_in(ctx, "edge carrier"))
         core = self.build.parts_core
         core.build_half = lambda ctx, upper: body_in(ctx, f"half {upper}")
         core.build_key = lambda ctx, i, what: body_in(ctx, what)
@@ -170,6 +175,33 @@ class BuildTest(unittest.TestCase):
             "Joint Bolt 1 move": dm.joint_sites[0].bolt_axes(),
         })
         self.assertEqual(rec.steps("revolve"), ["Sleeve -Z", "Bolt -Z", "Joint Bolt 1"])
+
+    def test_sliding_kit_checks_both_cores_in_the_placed_cube(self):
+        frame = placement_frame((1.0, 2.0, 3.0), (1.0, 0.0, 0.0))
+        for core, expected_count in ((CORE_SPHERE, 19), (CORE_SPIDER, 16)):
+            with self.subTest(core=core):
+                p = dataclasses.replace(default_params(), core=core, placement=frame, sliding_joints=True,
+                                        support_layer_height=0.1)
+                _, top, log, rec = self.run_build(p)
+                self.assertEqual(self.transforms[bodies.TOP_NAME], frame_axes(frame))
+                self.assertEqual(self.ctx.placement_axes, frame_axes(frame))
+                groups = {c.name: [b.name for b in c.bodies] for c in top.children}
+                self.assertEqual(groups["Corners"], ["Corner Cap", "Corner Carrier"])
+                self.assertEqual(groups["Edges"], ["Edge Cap", "Edge Carrier"])
+                self.assertEqual(groups["Centers"], ["Center -Z", "Center -Z Pocket Support"])
+                self.assertEqual(set(groups["Tiles"]), set(bodies.TILE_NAMES))
+                self.assertEqual("Core" in groups, core == CORE_SPIDER)
+                self.assertEqual("Core Halves" in groups, core == CORE_SPHERE)
+                supports = [call[1:] for call in rec.calls
+                            if call[0] == "prism" and call[1] in bodies.SUPPORT_NAMES]
+                self.assertEqual(len(supports), 1)
+                self.assertEqual(supports[0][0], bodies.CENTER_SUPPORT)
+                self.assertAlmostEqual(supports[0][2], 1.95)
+                checked = [row["name"] for event, row in log.records if event == "sliding_part"]
+                self.assertEqual(tuple(checked), bodies.SLIDING_NAMES)
+                summary = log.records[-1][1]
+                self.assertEqual((summary["bodies"], summary["expected"], summary["fail"]),
+                                 (expected_count, expected_count, 0))
 
     def test_placement_transform(self):
         made, _, _, _ = self.run_build(default_params())
