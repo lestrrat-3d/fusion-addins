@@ -26,6 +26,7 @@ from .constants import (
     LOBE_TIE_MARGIN,
     MIN_JUNCTION_MARGIN,
     MIN_POCKET_MARGIN,
+    MIN_SUPPORT_SIZE,
     POCKET_CORNER_RADIUS,
     POCKET_DEPTH,
     POCKET_HALF,
@@ -78,10 +79,14 @@ def validate(p: Params) -> None:
     # add-in's (docs/cubepuzzle/deviations.md in decad-converter).
     if p.placement is not None and not frame_is_valid(p.placement):
         raise ValidationError("cubepuzzle: invalid placement frame")
-    if not 0 < p.support_layer_height < POCKET_DEPTH:
-        raise ValidationError(f"Support layer height must be greater than 0 and less than {POCKET_DEPTH:g} mm")
-    if not 0 < p.support_side_gap < POCKET_HALF:
-        raise ValidationError(f"Support side gap must be greater than 0 and less than {POCKET_HALF:g} mm")
+    # Deviation: the support inputs and their messages are the add-in's own. The upper limits keep each support at
+    # least MIN_SUPPORT_SIZE wide and tall (docs/cubepuzzle/deviations.md in decad-converter).
+    max_layer_height = POCKET_DEPTH - MIN_SUPPORT_SIZE
+    if not 0 < p.support_layer_height <= max_layer_height + RANGE_TOLERANCE:
+        raise ValidationError(f"Support layer height must be greater than 0 and at most {max_layer_height:g} mm")
+    max_side_gap = POCKET_HALF - MIN_SUPPORT_SIZE / 2
+    if not 0 < p.support_side_gap <= max_side_gap + RANGE_TOLERANCE:
+        raise ValidationError(f"Support side gap must be greater than 0 and at most {max_side_gap:g} mm")
     if p.sliding_joints and not has_default_piece_geometry(p):
         raise ValidationError("Sliding joints require default piece dimensions. Turn off Sliding joints for stock.")
 

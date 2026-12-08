@@ -74,7 +74,7 @@ def placement_frame(origin: Vec3 | None, axis: Vec3 | None) -> Frame | None:
 CORE_SPHERE = 0  # the sphere bearing core K
 CORE_SPIDER = 1  # the printed spider core S
 
-DEFAULT_SUPPORT_LAYER_HEIGHT = 0.2  # mm
+DEFAULT_SUPPORT_LAYER_HEIGHT = 0.1  # mm; the gallery README prints the pieces at 0.08 to 0.10 mm layers
 DEFAULT_SUPPORT_SIDE_GAP = 1.0  # mm per side
 
 

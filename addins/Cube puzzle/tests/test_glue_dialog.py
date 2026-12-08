@@ -141,14 +141,16 @@ class DialogTest(unittest.TestCase):
         p, err = dialog.read_params(self._inputs(support_layer_height=0.1, support_side_gap=0.8)[0])
         self.assertEqual(err, "")
         self.assertEqual((p.support_layer_height, p.support_side_gap), (0.1, 0.8))
-        for field, label, limit in (("support_layer_height", "Support layer height", 2.05),
-                                    ("support_side_gap", "Support side gap", 5.7)):
-            for value in (0, -0.1, limit, limit + 0.1, float("nan"), float("inf")):
+        for field, label, limit, pocket in (("support_layer_height", "Support layer height", 1.95, 2.05),
+                                            ("support_side_gap", "Support side gap", 5.65, 5.7)):
+            _, err = dialog.read_params(self._inputs(**{field: limit})[0])
+            self.assertEqual(err, "")
+            for value in (0, -0.1, limit + 0.001, pocket - 1e-9, pocket, float("nan"), float("inf")):
                 with self.subTest(field=field, value=value):
                     inputs, _ = self._inputs(**{field: value})
                     p, err = dialog.read_params(inputs)
                     self.assertIsNone(p)
-                    self.assertEqual(err, f"{label} must be greater than 0 and less than {limit:g} mm")
+                    self.assertEqual(err, f"{label} must be greater than 0 and at most {limit:g} mm")
 
     def test_gallery_messages(self):
         dialog = self._dialog()

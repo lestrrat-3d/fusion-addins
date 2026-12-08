@@ -14,13 +14,24 @@ class PocketSupportTest(unittest.TestCase):
         self.assertEqual(tuple(s.name for s in prisms), bodies.SUPPORT_NAMES)
         for support, (x, y) in zip(prisms, centers, strict=True):
             with self.subTest(piece=support.name):
-                want = (x - 4.7, y - 4.7, -28.5, x + 4.7, y + 4.7, -26.65)
+                want = (x - 4.7, y - 4.7, -28.5, x + 4.7, y + 4.7, -26.55)
                 for got, expected in zip(support.bounds, want, strict=True):
                     self.assertAlmostEqual(got, expected)
                 arcs = [c for c in support.loop() if isinstance(c, curves.Arc)]
                 self.assertEqual(len(arcs), 4)
                 for arc in arcs:
                     self.assertAlmostEqual(math.dist(arc.center, arc.start), 1.45)
+
+    def test_near_limit_values_keep_buildable_geometry(self):
+        p = dataclasses.replace(default_params(), support_layer_height=1.95, support_side_gap=5.65)
+        for support in supports.pocket_supports(p):
+            self.assertAlmostEqual(support.height, 0.1)
+            self.assertAlmostEqual(2 * support.half, 0.1)
+        # A corner radius too small to draw becomes a sharp corner.
+        p = dataclasses.replace(default_params(), support_side_gap=2.449999999)
+        for support in supports.pocket_supports(p):
+            self.assertEqual(support.radius, 0.0)
+            self.assertEqual([type(c) for c in support.loop()], [curves.Line] * 4)
 
     def test_fit_through_pocket_cutter(self):
         # Derive the allowable void from the same cutter loop and pose that cut each piece. The union with
