@@ -44,6 +44,10 @@ LOBE_ROOT_ROUND = 0.5  # J2 blend radius: edge slab face to the Ru lobe undersid
 LOBE_ROOT_ROUND_WIDE = 0.55  # J2 blend radius where LOBE_ROOT_ROUND would end at the arm corner (MAX)
 ARM_ROOT_ROUND = 0.8  # J3 blend radius: edge neck face to the Rout arm top
 
+# Add-in only: limits of the printed pocket supports
+MIN_SUPPORT_SIZE = 0.1  # smallest support width and height the dialog accepts
+MIN_SUPPORT_RADIUS = 0.01  # a smaller support corner radius is drawn sharp
+
 # params.go, unexported
 LOBE_TIE_MARGIN = 0.05  # least distance the J2 round ends past the arm corner
 RANGE_TOLERANCE = 1e-9  # permissive tolerance of every inequality

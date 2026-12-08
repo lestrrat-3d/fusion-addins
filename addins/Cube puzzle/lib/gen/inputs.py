@@ -30,7 +30,8 @@ INPUT_SPECS: tuple[InputSpec, ...] = (
     InputSpec("center_radial_gap", "Center radial gap", "center_radial_gap", 0.25),
     InputSpec("center_axial_gap", "Center axial gap", "center_axial_gap", 0.25),
     InputSpec("tile_bead", "Tile bead", "tile_bead", 0.12),
-    InputSpec("support_layer_height", "Support layer height", "support_layer_height", DEFAULT_SUPPORT_LAYER_HEIGHT),
+    # Deviation: the gallery has no support inputs (docs/cubepuzzle/deviations.md in decad-converter).
+    InputSpec("support_layer_height","Support layer height", "support_layer_height", DEFAULT_SUPPORT_LAYER_HEIGHT),
     InputSpec("support_side_gap", "Support side gap", "support_side_gap", DEFAULT_SUPPORT_SIDE_GAP),
 )
 
