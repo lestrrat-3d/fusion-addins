@@ -171,7 +171,8 @@ def operation(profile):
 
 
 class Edge:
-    """An edge of a face in a rim plane, standing for one planned piece."""
+    """An edge of a face in a rim plane, standing for one planned piece. It has no evaluator, so reading a point by its
+    parameter fails here."""
 
     def __init__(self, piece, normal):
         self.piece, self.normal = piece, normal
@@ -179,26 +180,10 @@ class Edge:
         if "inward" in piece:
             self.geometry = Cast("line")
         else:
-            self.geometry = Cast("circle", radius=piece["radius"] / 10,
+            self.geometry = Cast("arc", radius=piece["radius"] / 10,
                                  center=Point3D(*(c / 10 for c in piece["centre"])))
-        self.evaluator = self
-
-    def getParameterExtents(self):
-        return True, 0.0, 1.0
-
-    def getPointAtParameter(self, t):
-        r3 = gen("rt.r3")
-        a, b = r3.Vec(*self.piece["a"]), r3.Vec(*self.piece["b"])
-        if "inward" in self.piece:
-            at = a.add(b.sub(a).scale(t))
-        else:
-            centre = r3.Vec(*self.piece["centre"])
-            start, normal = a.sub(centre), r3.Vec(*self.normal)
-            end, turn = b.sub(centre), self.piece["turn"]
-            swept = (math.atan2(start.cross(end).dot(normal), start.dot(end)) * turn) % (2 * math.pi)
-            angle = (swept or 2 * math.pi) * turn * t
-            at = centre.add(start.scale(math.cos(angle))).add(normal.cross(start).scale(math.sin(angle)))
-        return True, Point3D(*(c / 10 for c in at.list()))
+        self.startVertex, self.endVertex, self.pointOnEdge = (
+            Point3D(*(c / 10 for c in piece[k])) for k in ("a", "b", "middle"))
 
 
 def rim_faces(solid, normal, offset):
@@ -531,6 +516,14 @@ def load_build(log):
     fusion.DistanceExtentDefinition = types.SimpleNamespace(create=lambda value: value)
     fusion.ExtentDirections = types.SimpleNamespace(PositiveExtentDirection="positive")
     fusion.CalculationAccuracy = types.SimpleNamespace(VeryHighCalculationAccuracy=3)
+    core.LogLevels = types.SimpleNamespace(ErrorLogLevel=2)
+    core.MessageBoxButtonTypes = types.SimpleNamespace(OKButtonType=0)
+    core.MessageBoxIconTypes = types.SimpleNamespace(CriticalIconType=4)
+    core.BoolValueCommandInput = types.SimpleNamespace(cast=lambda item: item)
+    fusion.Design = types.SimpleNamespace(cast=lambda product: product)
+    ui = types.SimpleNamespace(shown=[])
+    ui.messageBox = lambda text, *args: ui.shown.append(text)
+    core.Application = types.SimpleNamespace(get=lambda: types.SimpleNamespace(userInterface=ui, activeProduct=None))
     adsk = types.ModuleType("adsk")
     adsk.core, adsk.fusion = core, fusion
     sys.modules.update({"adsk": adsk, "adsk.core": core, "adsk.fusion": fusion})
@@ -624,6 +617,111 @@ class FusionGlueTest(unittest.TestCase):
                          if not self.build._matches(self.build._surface(face), gone)]
         with self.assertRaisesRegex(self.build.BuildError, "no face"):
             self.build.check(body, self.expected[0])
+
+
+def piece(a, b, middle, length, **more):
+    return dict({"a": a, "b": b, "middle": middle, "length": length}, **more)
+
+
+class EdgeMatchTest(unittest.TestCase):
+    """A quarter circle of radius 2 about (1, 1, 5) and a straight edge that runs on from it, seen from above."""
+
+    UP = (0.0, 0.0, 1.0)
+
+    def setUp(self):
+        self.build = load_build([])
+        turn = math.sqrt(2)
+        self.arc = piece([3.0, 1.0, 5.0], [1.0, 3.0, 5.0], [1 + turn, 1 + turn, 5.0], math.pi, centre=[1.0, 1.0, 5.0],
+                         radius=2.0, turn=1)
+        self.line = piece([1.0, 3.0, 5.0], [-4.0, 3.0, 5.0], [-1.5, 3.0, 5.0], 5.0, inward=[0.0, -1.0, 0.0])
+
+    def match(self, edges, planned):
+        self.build.match_edges(edges, planned, gen("rt.r3").Vec(*self.UP))
+
+    def reversed(self, planned):
+        return Edge(dict(planned, a=planned["b"], b=planned["a"]), self.UP)
+
+    def test_accepts_the_planned_edges_drawn_either_way(self):
+        planned = [self.arc, self.line]
+        self.match([Edge(p, self.UP) for p in planned], planned)
+        self.match([self.reversed(p) for p in planned], planned)
+
+    def test_accepts_a_whole_circle_planned_as_two_halves(self):
+        halves = [piece([3.0, 1.0, 5.0], [-1.0, 1.0, 5.0], [1.0, 3.0, 5.0], 2 * math.pi, centre=[1.0, 1.0, 5.0],
+                        radius=2.0, turn=1),
+                  piece([-1.0, 1.0, 5.0], [3.0, 1.0, 5.0], [1.0, -1.0, 5.0], 2 * math.pi, centre=[1.0, 1.0, 5.0],
+                        radius=2.0, turn=1)]
+        edge = types.SimpleNamespace(length=0.4 * math.pi, pointOnEdge=Point3D(0.1, 0.3, 0.5), geometry=Cast(
+            "circle", radius=0.2, center=Point3D(0.1, 0.1, 0.5)))
+        self.match([edge], halves)
+        with self.assertRaisesRegex(self.build.BuildError, "not planned"):
+            self.match([edge], halves[:1])
+
+    def test_refuses_the_other_way_round_the_circle(self):
+        turn = math.sqrt(2)
+        edge = Edge(dict(self.arc, middle=[1 - turn, 1 - turn, 5.0]), self.UP)
+        with self.assertRaisesRegex(self.build.BuildError, "not planned"):
+            self.match([edge], [self.arc])
+
+    def test_refuses_a_shifted_edge(self):
+        for planned in (self.arc, self.line):
+            moved = {k: [planned[k][0], planned[k][1], planned[k][2] + 0.01] for k in ("a", "b", "middle")}
+            with self.subTest(piece=planned), self.assertRaisesRegex(self.build.BuildError, "not planned"):
+                self.match([Edge(dict(planned, **moved), self.UP)], [planned])
+
+    def test_refuses_a_missing_edge(self):
+        with self.assertRaisesRegex(self.build.BuildError, "mm long"):
+            self.match([Edge(self.arc, self.UP)], [self.arc, self.line])
+
+
+class FailureMessageTest(unittest.TestCase):
+    """A failed command must show its error in a message box and tell Fusion to undo it."""
+
+    def setUp(self):
+        self.log = []
+        load_build(self.log)
+        # The kit and the stand-in Application are new each time, so the command must be loaded again too.
+        sys.modules.pop(NAME + ".commands.command", None)
+        self.command = __import__(NAME + ".commands.command", fromlist=["command"])
+        self.command.build_label = "Build: 0123456789ab"
+        self.command.dialog = types.SimpleNamespace(read_values=lambda inputs: ({}, ""))
+        self.command.entry = types.SimpleNamespace(plan=lambda values: ({"bodies": []}, []))
+        self.command.counts = lambda design: ""
+        self.command.app.activeProduct = object()
+        unticked = types.SimpleNamespace(value=False)
+        self.args = types.SimpleNamespace(executeFailed=False, executeFailedMessage="", command=types.SimpleNamespace(
+            commandInputs=types.SimpleNamespace(itemById=lambda name: unticked)))
+
+    def failed_with(self, message):
+        self.command.execute(self.args)
+        self.assertTrue(self.args.executeFailed)
+        self.assertEqual(self.args.executeFailedMessage, message)
+        shown, = self.command.ui.shown
+        self.assertIn(message, shown)
+        self.assertIn("Build: 0123456789ab", shown)
+        self.assertIn("log Traceback", self.log)
+
+    def test_a_failed_step(self):
+        def fail(*args):
+            raise self.command.build.BuildError("step 73, chamfer at edgefinish.Chamfer: invalid")
+
+        self.command.build = types.SimpleNamespace(build=fail, BuildError=self.command.build.BuildError)
+        self.failed_with("step 73, chamfer at edgefinish.Chamfer: invalid")
+
+    def test_a_wrong_input(self):
+        self.command.dialog.read_values = lambda inputs: (None, "Width: invalid value")
+        self.failed_with("Width: invalid value")
+
+    def test_no_design(self):
+        self.command.app.activeProduct = None
+        self.failed_with("Open a Fusion design first.")
+
+    def test_a_finished_build_shows_nothing(self):
+        self.command.build = types.SimpleNamespace(build=lambda *args: {}, check=None,
+                                                   BuildError=self.command.build.BuildError)
+        self.command.execute(self.args)
+        self.assertFalse(self.args.executeFailed)
+        self.assertEqual(self.command.ui.shown, [])
 
 
 if __name__ == "__main__":

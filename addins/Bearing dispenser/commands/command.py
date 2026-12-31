@@ -69,30 +69,38 @@ def halfway():
 
 
 def execute(args):
-    global failed_from
-    inputs = args.command.commandInputs
-    values, error = dialog.read_values(inputs)
-    design = adsk.fusion.Design.cast(app.activeProduct)
-    if error or design is None:
-        args.executeFailed = True
-        args.executeFailedMessage = error or "Open a Fusion design first."
-        return
     try:
-        plan, expected = entry.plan(values)
-        before = counts(design)
-        failure = None
-        if config.TEST_BUILD and adsk.core.BoolValueCommandInput.cast(inputs.itemById("fail_halfway")).value:
-            failure = halfway
-            failed_from = before
-        bodies = build.build(design, plan, failure)
-        for entry_, wanted in zip(plan["bodies"], expected):
-            build.check(bodies[entry_["body"]], wanted)
-        futil.log("%s summary bodies=%d values=%s" % (config.CMD_ID, len(plan["bodies"]), values),
-                  force_console=True)
+        run_build(args.command.commandInputs)
     except Exception as exc:
         args.executeFailed = True
         args.executeFailedMessage = str(exc)
         futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
+        # Fusion only files executeFailedMessage as an alert, which is easy to miss.
+        text = ("%s could not be built, so Fusion is undoing it.\n\n%s\n\n%s\n"
+                "The full error is in the Text Commands window." % (config.CMD_NAME, exc, build_label))
+        ui.messageBox(text, config.CMD_NAME, adsk.core.MessageBoxButtonTypes.OKButtonType,
+                      adsk.core.MessageBoxIconTypes.CriticalIconType)
+
+
+def run_build(inputs):
+    """Builds and checks what the dialog asks for, or raises."""
+    global failed_from
+    values, error = dialog.read_values(inputs)
+    if error:
+        raise build.BuildError(error)
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    if design is None:
+        raise build.BuildError("Open a Fusion design first.")
+    plan, expected = entry.plan(values)
+    before = counts(design)
+    failure = None
+    if config.TEST_BUILD and adsk.core.BoolValueCommandInput.cast(inputs.itemById("fail_halfway")).value:
+        failure = halfway
+        failed_from = before
+    bodies = build.build(design, plan, failure)
+    for entry_, wanted in zip(plan["bodies"], expected):
+        build.check(bodies[entry_["body"]], wanted)
+    futil.log("%s summary bodies=%d values=%s" % (config.CMD_ID, len(plan["bodies"]), values), force_console=True)
 
 
 def destroyed(args):

@@ -308,19 +308,44 @@ def _on_piece(at, piece, normal):
     return angle <= (turned(b.sub(centre)) or 2 * math.pi) + slack or angle >= 2 * math.pi - slack
 
 
+def edge_points(edge, circle, normal):
+    """Points in mm along a straight or round edge: both ends, the point Fusion gives on it, and some between.
+
+    They come from the edge's geometry. Its evaluator refuses a parameter outside the edge's range, which one computed
+    from the two ends of the range can be by rounding.
+    """
+    on_edge = _vec(edge.pointOnEdge, 10)
+    if circle and abs(edge.length - 2 * math.pi * circle.radius) * 10 <= EDGE_LIMIT:
+        begin, end, swept = on_edge, on_edge, 2 * math.pi
+    else:
+        begin, end, swept = _vec(edge.startVertex.geometry, 10), _vec(edge.endVertex.geometry, 10), None
+    fractions = (0.03, 0.25, 0.5, 0.75, 0.97)
+    if not circle:
+        return [begin, end, on_edge] + [begin.add(end.sub(begin).scale(f)) for f in fractions]
+    centre = _vec(circle.center, 10)
+    start = begin.sub(centre)
+
+    def turned(p):
+        d = p.sub(centre)
+        return math.atan2(start.cross(d).dot(normal), start.dot(d)) % (2 * math.pi)
+
+    if swept is None:
+        # The edge goes round the side its own point is on.
+        swept = turned(end)
+        if turned(on_edge) > swept:
+            swept -= 2 * math.pi
+    across = normal.cross(start)
+    return [begin, end, on_edge] + [
+        centre.add(start.scale(math.cos(swept * f))).add(across.scale(math.sin(swept * f))) for f in fractions]
+
+
 def match_edges(edges, planned, normal):
     """Every chosen edge lies on a planned piece of its kind, and together they are as long as the planned pieces."""
     for edge in edges:
         circle = adsk.core.Circle3D.cast(edge.geometry) or adsk.core.Arc3D.cast(edge.geometry)
         line = adsk.core.Line3D.cast(edge.geometry)
         require(circle or line, "read an edge: it is neither straight nor round")
-        ok, start, end = edge.evaluator.getParameterExtents()
-        require(ok, "measure an edge")
-        points = []
-        for fraction in (0.0, 0.03, 0.25, 0.5, 0.75, 0.97, 1.0):
-            ok, at = edge.evaluator.getPointAtParameter(start + (end - start) * fraction)
-            require(ok, "read a point of an edge")
-            points.append(_vec(at, 10))
+        points = edge_points(edge, circle, normal)
         kind = [p for p in planned
                 if ("inward" in p if line else "centre" in p and abs(p["radius"] - circle.radius * 10) <= EDGE_LIMIT)]
         for at in points:
