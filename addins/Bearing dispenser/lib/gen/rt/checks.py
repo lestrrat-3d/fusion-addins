@@ -12,6 +12,8 @@ import math
 from .r3 import Transform, Vec
 
 PROBE = 0.05
+# A point nearer to its face than this gets no clear answer from Fusion, whose own tolerance is about 1e-5 mm.
+NEAREST = 0.0005
 # Angles round an axis at which a surface of revolution is sampled, away from the usual seam at zero.
 ANGLES = (0.3, 2.4, 4.5)
 FRACTIONS = (0.5, 0.23, 0.81)
@@ -702,6 +704,8 @@ def body_checks(solid):
             if gap <= ON:
                 continue
             step = PROBE if gap >= 2 * PROBE else gap / 4
+            if step < NEAREST:
+                continue
             sides = [(point.add(normal.scale(sign * step))) for sign in (1, -1)]
             answers = [solid.inside(p) for p in sides]
             if answers[0] == answers[1]:

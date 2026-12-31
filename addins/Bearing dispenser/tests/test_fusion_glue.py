@@ -170,6 +170,23 @@ def operation(profile):
             "sketch": {"points": points, "curves": curves}, "region": region}
 
 
+def quad(surface, point):
+    """Edges and corners of a small stand-in face round a point of a flat surface."""
+    if surface["kind"] != "plane":
+        return {"edges": Many(), "vertices": Many()}
+    r3 = gen("rt.r3")
+    n = r3.Vec(*surface["axis"])
+    u = n.cross(r3.Vec(1.0, 0.0, 0.0) if abs(n.x) < 0.9 else r3.Vec(0.0, 1.0, 0.0)).unit()
+    v = n.cross(u)
+
+    def at(a, b):
+        p = point.add(u.scale(a * 0.01)).add(v.scale(b * 0.01))
+        return Point3D(p.x / 10, p.y / 10, p.z / 10)
+
+    return {"edges": Many(types.SimpleNamespace(pointOnEdge=at(a, b)) for a, b in ((1, 0), (0, 1), (-1, 0), (0, -1))),
+            "vertices": Many(at(a, b) for a, b in ((1, 1), (-1, 1), (-1, -1), (1, -1)))}
+
+
 class Edge:
     """An edge of a face in a rim plane, standing for one planned piece. It has no evaluator, so reading a point by its
     parameter fails here."""
@@ -196,7 +213,7 @@ def rim_faces(solid, normal, offset):
                     for loop in loops)
         out.append(types.SimpleNamespace(
             geometry=Cast("plane", origin=Point3D(*(c * offset / 10 for c in normal)), normal=Point3D(*normal)),
-            area=area / 100, loops=made, pointOnFace=Point3D(0, 0, 0)))
+            area=area / 100, loops=made, pointOnFace=Point3D(0, 0, 0), edges=Many(), vertices=Many()))
     return out
 
 
@@ -210,6 +227,24 @@ def chamfered_in(solid, normal, offset):
     return any(chamfered_in(part, normal, offset) for part in parts + list(getattr(solid, "parts", [])))
 
 
+def corners(solid):
+    """The corners of the prisms in a solid, in mm."""
+    checks, out = gen("rt.checks"), []
+    for leaf in checks.leaves(solid):
+        moves = []
+        while isinstance(leaf, checks._MovedLeaf):
+            moves.append(leaf.motion)
+            leaf = leaf.leaf
+        if isinstance(leaf, checks.Prism):
+            for (x, y), _ in leaf.lines:
+                for h in (0.0, leaf.length):
+                    p = leaf.point(x, y, h)
+                    for motion in reversed(moves):
+                        p = motion.apply(p)
+                    out.append(p.list())
+    return out
+
+
 class Body:
     """A body that answers from the solid its features amount to."""
 
@@ -217,6 +252,8 @@ class Body:
 
     def __init__(self, solid, wrong_point=False, rims=()):
         self.solid, self.wrong_point = solid, wrong_point
+        # Points, by their place in the order asked, that get the answer "on the surface".
+        self.unclear, self.asked = set(), 0
         # The planes the plan's rim rules look in, as (normal, offset): faces there carry loops and edges.
         self.rims = rims
         # A cut's volume is not worked out here: the test sets it, in cm3.
@@ -231,10 +268,12 @@ class Body:
             for surface, points in gen("rt.checks").shown_patches(self.solid):
                 shape = geometry.setdefault(surface.key(), self._face(surface.data()))
                 faces.extend(types.SimpleNamespace(geometry=shape,
-                                                   pointOnFace=Point3D(*(c / 10 for c in point.list())))
+                                                   pointOnFace=Point3D(*(c / 10 for c in point.list())),
+                                                   **quad(surface.data(), point))
                              for point in points)
             # Every planned surface, also one too small to sample here.
-            faces.extend(types.SimpleNamespace(geometry=self._face(surface), pointOnFace=Point3D(0, 0, 0))
+            faces.extend(types.SimpleNamespace(geometry=self._face(surface), pointOnFace=Point3D(0, 0, 0),
+                                               edges=Many(), vertices=Many())
                          for surface in gen("rt.checks").body_checks(self.solid)[1])
             for normal, offset in self.rims:
                 # A rule never looks again in a plane it has chamfered, and the stand-in cannot read that face.
@@ -261,6 +300,14 @@ class Body:
                                     for edge in part.edges for corner in edge}) if r > 1e-9)
         return self._edges
 
+    @property
+    def vertices(self):
+        """The corners of every prism the body is made of, and the vertex of a full circle, at a place of its own."""
+        found = Many(types.SimpleNamespace(geometry=Point3D(*(c / 10 for c in p)), edges=Many([None] * 3))
+                     for p in corners(self.solid))
+        self.seam = getattr(self, "seam", None) or Point3D(len(found) + id(self) % 97, 0, 0)
+        return Many(found + [types.SimpleNamespace(geometry=self.seam, edges=Many([None]))])
+
     @staticmethod
     def _face(surface):
         origin = Point3D(*(c / 10 for c in surface["origin"]))
@@ -275,6 +322,9 @@ class Body:
         return Cast("cone", origin=origin, axis=axis, radius=0.0, halfAngle=surface["angle"])
 
     def pointContainment(self, p):
+        self.asked += 1
+        if self.asked - 1 in self.unclear:
+            return 1
         inside = self.solid.inside(gen("rt.r3").Vec(p.x * 10, p.y * 10, p.z * 10))
         return 0 if inside != self.wrong_point else 2
 
@@ -288,6 +338,10 @@ class Body:
 
 
 class Component:
+    mirror_lists = "both"
+    # What the component still holds; bodies a feature uses up are not taken out here.
+    bRepBodies = property(lambda self: Many(self.bodies))
+
     def __init__(self, log, rims=()):
         self.log, self.rims = log, rims
         self.name = ""
@@ -350,11 +404,15 @@ class Component:
 
     def add_mirror(self, definition):
         assert definition.isCombine is False
+        source = definition.body
         base, distance = definition.plane if isinstance(definition.plane, tuple) else (definition.plane, 0.0)
         u, v = PLANES[base]
         normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
         origin = [distance * 10 * c for c in normal]
-        return self.made("mirror", Body(gen("rt.checks").Mirrored(definition.body.solid, origin, normal)))
+        feature = self.made("mirror", Body(gen("rt.checks").Mirrored(source.solid, origin, normal)))
+        # Fusion's list is not exactly the new body; the reference allows for a changed or a used one in it too.
+        feature.bodies = Many({"both": [source] + feature.bodies, "none": []}[self.mirror_lists])
+        return feature
 
     def create_chamfer(self):
         definition = types.SimpleNamespace()
@@ -383,7 +441,7 @@ class Component:
         self.log.append("add %s" % kind)
         body.rims = self.rims
         self.bodies.append(body)
-        return types.SimpleNamespace(bodies=Many([body]))
+        return types.SimpleNamespace(bodies=Many([body]), errorOrWarningMessage="")
 
     def create_revolve(self, profile, axis, operation):
         self.log.append("revolve about %s" % axis)
@@ -441,6 +499,8 @@ class Component:
         definition = types.SimpleNamespace(body=bodies[0])
 
         def free_move(motion):
+            # The reference does not say that Fusion takes a motion that moves nothing.
+            assert motion.matrix != UNMOVED, "a free move that moves nothing"
             definition.matrix = motion.matrix
             return True
 
@@ -467,6 +527,9 @@ class Component:
             tool, = definition.tools
             return self.made("intersect", Body(checks.Intersection(solid, tool.solid)))
         return self.made("union", Body(checks.Union([solid] + [tool.solid for tool in definition.tools])))
+
+
+UNMOVED = {"x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1], "t": [0, 0, 0]}
 
 
 def design(log, plan=None):
@@ -560,7 +623,7 @@ class FusionGlueTest(unittest.TestCase):
         for body, wanted in zip(self.finished_all(), self.expected):
             self.assertIn("relative=", self.build.check(body, wanted))
         self.assertEqual([entry[4:] for entry in self.log if entry.startswith("add ")],
-                         [op["kind"] for op in self.plan["ops"]])
+                         [op["kind"] for op in self.plan["ops"] if op.get("matrix") != UNMOVED])
 
     def test_correct_rings_near_the_limits_pass_their_checks(self):
         if gen("model").COMPONENT != "Bearing":
@@ -604,10 +667,72 @@ class FusionGlueTest(unittest.TestCase):
         with self.assertRaisesRegex(self.build.BuildError, "failed on purpose"):
             self.build.build(design(self.log), self.plan, fail)
 
+    def test_a_failed_step_leaves_the_other_components_to_finish(self):
+        names = list(dict.fromkeys(entry["component"] for entry in self.plan["bodies"]))
+        if len(names) < 2:
+            self.skipTest("one component")
+        owner = self.build.owners(self.plan)
+        number = next(i for i, op in enumerate(self.plan["ops"]) if op["output"] and owner[op["output"]] == names[1])
+        plan = dict(self.plan, ops=list(self.plan["ops"]))
+        plan["ops"][number] = dict(plan["ops"][number], kind="no such step")
+        failures = []
+        built = self.build.build(design(self.log, plan), plan, None, failures)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("%s: step %d, no such step" % (names[1], number + 1), failures[0])
+        for entry in plan["bodies"]:
+            self.assertEqual(entry["body"] in built, entry["component"] != names[1], entry)
+
     def test_a_wrong_point_fails_the_check(self):
         body = self.finished()
         body.wrong_point = True
         with self.assertRaisesRegex(self.build.BuildError, "points are wrong"):
+            self.build.check(body, self.expected[0])
+
+    def test_finds_the_mirrored_body_whatever_the_feature_lists(self):
+        if not any(op["kind"] == "mirror" for op in self.plan["ops"]):
+            self.skipTest("no mirror")
+        for lists in ("both", "none"):
+            with self.subTest(lists=lists):
+                Component.mirror_lists = lists
+                self.addCleanup(setattr, Component, "mirror_lists", "both")
+                built = self.build.build(design(self.log, self.plan), self.plan)
+                for op in self.plan["ops"]:
+                    if op["kind"] == "mirror":
+                        self.assertIsInstance(built[op["output"]].solid, gen("rt.checks").Mirrored)
+                        self.assertNotIsInstance(built[op["inputs"][0]].solid, gen("rt.checks").Mirrored)
+
+    def test_an_unclear_point_needs_a_clear_one_on_the_same_side(self):
+        body, probes = self.finished(), self.expected[0]["probes"]
+        side = [i for i, p in enumerate(probes)
+                if (p["surface"], p["inside"]) == (probes[0]["surface"], probes[0]["inside"])]
+        self.assertGreater(len(side), 1)
+        body.asked, body.unclear = 0, {side[0]}
+        self.assertEqual(self.build.check_points(body, probes), 1)
+        body.asked, body.unclear = 0, set(side)
+        with self.assertRaisesRegex(self.build.BuildError, "%d of %d points are wrong" % (len(side), len(probes))):
+            self.build.check_points(body, probes)
+
+    def test_a_free_form_face_is_judged_by_its_points(self):
+        """A flat face that comes back as a free-form one, on its plane and then 0.01 mm off it."""
+        body = self.finished()
+        face = next(f for f in body.faces if f.geometry.kind == "plane" and len(f.edges) == 4)
+        flat = self.build._surface(face)
+        planned = [s for s in self.expected[0]["surfaces"] if self.build._matches(flat, s)]
+        self.assertTrue(planned)
+        normal = face.geometry.normal
+        face.geometry = Cast("nurbs", objectType="adsk::core::NurbsSurface")
+        self.assertTrue(any(self.build._matches(self.build._surface(face), s) for s in planned))
+        for p in [v for v in face.vertices]:
+            p.x, p.y, p.z = p.x + normal.x * 1e-3, p.y + normal.y * 1e-3, p.z + normal.z * 1e-3
+        self.assertFalse(any(self.build._matches(self.build._surface(face), s) for s in planned))
+
+    def test_one_check_reports_everything_that_is_wrong(self):
+        body = self.finished()
+        body.wrong_point = True
+        gone = self.expected[0]["surfaces"][-1]
+        body.faces[:] = [face for face in body.faces
+                         if not self.build._matches(self.build._surface(face), gone)]
+        with self.assertRaisesRegex(self.build.BuildError, "points are wrong.*no face for"):
             self.build.check(body, self.expected[0])
 
     def test_a_missing_face_fails_the_check(self):
@@ -656,6 +781,15 @@ class EdgeMatchTest(unittest.TestCase):
         self.match([edge], halves)
         with self.assertRaisesRegex(self.build.BuildError, "not planned"):
             self.match([edge], halves[:1])
+
+    def test_a_free_form_edge_is_judged_by_its_ends_and_its_point(self):
+        for planned in (self.arc, self.line):
+            edge = Edge(planned, self.UP)
+            edge.geometry = Cast("nurbs")
+            self.match([edge], [planned])
+            edge.pointOnEdge = Point3D(edge.pointOnEdge.x + 0.01, edge.pointOnEdge.y + 0.01, edge.pointOnEdge.z)
+            with self.assertRaisesRegex(self.build.BuildError, "not planned"):
+                self.match([edge], [planned])
 
     def test_refuses_the_other_way_round_the_circle(self):
         turn = math.sqrt(2)
@@ -715,6 +849,16 @@ class FailureMessageTest(unittest.TestCase):
     def test_no_design(self):
         self.command.app.activeProduct = None
         self.failed_with("Open a Fusion design first.")
+
+    def test_every_wrong_body_is_named(self):
+        def check(body, wanted):
+            raise self.command.build.BuildError("%s is wrong" % wanted)
+
+        bodies = [{"body": 1}, {"body": 2}]
+        self.command.entry = types.SimpleNamespace(plan=lambda values: ({"bodies": bodies}, ["Levers", "Nuts"]))
+        self.command.build = types.SimpleNamespace(build=lambda *args: {1: None, 2: None}, check=check,
+                                                   BuildError=self.command.build.BuildError)
+        self.failed_with("Levers is wrong\nNuts is wrong")
 
     def test_a_finished_build_shows_nothing(self):
         self.command.build = types.SimpleNamespace(build=lambda *args: {}, check=None,

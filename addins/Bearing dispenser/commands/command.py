@@ -97,9 +97,18 @@ def run_build(inputs):
     if config.TEST_BUILD and adsk.core.BoolValueCommandInput.cast(inputs.itemById("fail_halfway")).value:
         failure = halfway
         failed_from = before
-    bodies = build.build(design, plan, failure)
+    wrong = []
+    bodies = build.build(design, plan, failure, wrong)
     for entry_, wanted in zip(plan["bodies"], expected):
-        build.check(bodies[entry_["body"]], wanted)
+        if entry_["body"] not in bodies:
+            continue  # its component has a failed step, which is in the list
+        try:
+            build.check(bodies[entry_["body"]], wanted)
+        except Exception as exc:
+            futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
+            wrong.append(str(exc))
+    if wrong:
+        raise build.BuildError("\n".join(wrong))
     futil.log("%s summary bodies=%d values=%s" % (config.CMD_ID, len(plan["bodies"]), values), force_console=True)
 
 
