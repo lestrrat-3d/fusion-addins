@@ -682,7 +682,45 @@ def shown_patches(solid):
             if shown:
                 out.append((surface, shown))
                 found.add(surface.key())
+    # A hole's wall can show only between two wider cuts, at heights that no share of the tool's own length hits.
+    carriers = {surface.key(): surface for part in parts for surface, _ in part.patches()}
+    for key, surface in carriers.items():
+        if key not in found and surface.kind in ("cylinder", "cone"):
+            point = _shown_point(solid, parts, surface, [c for k, c in carriers.items() if k != key])
+            if point:
+                out.append((surface, [point]))
     return out
+
+
+def _corners(part):
+    """The corners of a part's box, in the finished body's frame."""
+    if isinstance(part, _MovedLeaf):
+        return [part.motion.apply(p) for p in _corners(part.leaf)]
+    if isinstance(part, _Faces):
+        part = part.chamfer
+    low, high = part.box
+    return [Vec(x, y, z) for x in (low.x, high.x) for y in (low.y, high.y) for z in (low.z, high.z)]
+
+
+def _shown_point(solid, parts, surface, others):
+    """A point of a round surface where the body shows it, or None. It looks at a height between every two levels at
+    which some part starts or ends, and at evenly spread ones."""
+    axis, origin = surface.axis, surface.origin
+    levels = sorted({round(p.sub(origin).dot(axis), 6) for part in parts for p in _corners(part)})
+    heights = [(a + b) / 2 for a, b in zip(levels, levels[1:]) if b - a > 0.01]
+    heights += [levels[0] + (levels[-1] - levels[0]) * f for f in DENSE]
+    u = axis.cross(Vec(1.0, 0.0, 0.0) if abs(axis.x) < 0.9 else Vec(0.0, 1.0, 0.0)).unit()
+    v = axis.cross(u)
+    for t in heights:
+        radius = surface.radius if surface.kind == "cylinder" else abs(t) * math.tan(surface.angle)
+        for i in range(72):
+            angle = 2 * math.pi * (i + 0.37) / 72
+            out = u.scale(math.cos(angle)).add(v.scale(math.sin(angle)))
+            point = origin.add(axis.scale(t)).add(out.scale(radius))
+            # Close to another surface, the change from solid to empty can be that one's.
+            if _shows(solid, point, out, 0.003) and all(c.distance(point) > 0.01 for c in others):
+                return point
+    return None
 
 
 def body_checks(solid):

@@ -593,6 +593,7 @@ def _matches(face, surface):
 
 def check_named(body, features):
     """Each named feature: the first clear answer about its points decides."""
+    wrong = []
     inside = adsk.fusion.PointContainment.PointInsidePointContainment
     outside = adsk.fusion.PointContainment.PointOutsidePointContainment
     for feature in features:
@@ -600,11 +601,13 @@ def check_named(body, features):
             found = body.pointContainment(point3d(Vec(*point)))
             if found in (inside, outside):
                 if found != (inside if feature["inside"] else outside):
-                    raise BuildError("%s: expected %s at %s" % (
+                    wrong.append("%s: expected %s at %s" % (
                         feature["name"], "solid" if feature["inside"] else "empty", [round(c, 4) for c in point]))
                 break
         else:
-            raise BuildError("%s: no point gives a clear answer" % feature["name"])
+            wrong.append("%s: no point gives a clear answer" % feature["name"])
+    if wrong:
+        raise BuildError("\n".join(wrong))
 
 
 def check_faces(body, readings):
@@ -616,12 +619,15 @@ def check_faces(body, readings):
         if not plane or abs(abs(_vec(plane.normal).unit().y) - 1) > 1e-9:
             continue
         found.append(_vec(face.pointOnFace, 10))
+    wrong = []
     for reading in readings:
         x, z = reading["centre"]
         if not any(abs(p.y - reading["level"]) <= SURFACE_LIMIT and 6 < math.hypot(p.x - x, p.z - z) < 11
                    and round((math.degrees(math.atan2(p.z - z, x - p.x)) - 90) / 60) % 6 == reading["face"]
                    for p in found):
-            raise BuildError("%s: no face at Y %.3f" % (reading["name"], reading["level"]))
+            wrong.append("%s: no face at Y %.3f" % (reading["name"], reading["level"]))
+    if wrong:
+        raise BuildError("\n".join(wrong))
 
 
 def check_points(body, probes):
@@ -636,7 +642,7 @@ def check_points(body, probes):
         if found == (inside if probe["inside"] else outside):
             passed.add(side)
             continue
-        text = "%s expected %s, got %d" % ([round(c, 4) for c in probe["point"]],
+        text = "point %s expected %s, got %d" % ([round(c, 4) for c in probe["point"]],
                                            "inside" if probe["inside"] else "outside", found)
         if found in (inside, outside):
             wrong.append(text)
@@ -644,7 +650,7 @@ def check_points(body, probes):
             unclear.append((side, text))
     wrong += [text for side, text in unclear if side not in passed]
     if wrong:
-        raise BuildError("%d of %d points are wrong, first %s" % (len(wrong), len(probes), wrong[0]))
+        raise BuildError("%d of %d points are wrong\n%s" % (len(wrong), len(probes), "\n".join(wrong)))
     return len(unclear)
 
 
@@ -652,21 +658,29 @@ def check_surfaces(faces, surfaces):
     """Every planned surface has a face, and every face a planned surface."""
     missing = [s for s in surfaces if not any(_matches(face, s) for face in faces)]
     extra = [face for face in faces if not any(_matches(face, s) for s in surfaces)]
-    wrong = []
-    if missing:
-        wrong.append("no face for %d planned surfaces, first %s" % (len(missing), missing[0]))
-    if extra:
-        kind, origin, axis = extra[0][:3]
-        wrong.append("%d unplanned faces, first a %s at %s along %s" % (
-            len(extra), kind, origin and origin.list(), axis and axis.list()))
+    wrong = ["no face for the planned %s" % _described(
+        s["kind"], Vec(*s["origin"]), Vec(*s["axis"]), s["radius"], s["minor"] if s["kind"] == "torus" else s["angle"])
+        for s in missing]
+    wrong += ["unplanned face: %s" % _described(*face[:5]) for face in extra]
     if wrong:
-        raise BuildError("; ".join(wrong))
+        raise BuildError("\n".join(wrong))
 
 
-def check(body, expected):
+def _described(kind, origin, axis, radius, angle):
+    text = kind
+    if origin:
+        text += " at %s along %s" % ([round(c, 4) for c in origin.list()], [round(c, 4) for c in axis.list()])
+    if radius:
+        text += " radius %.4f" % radius
+    if angle:
+        text += (" tube radius %.4f" if kind == "torus" else " half angle %.4f") % angle
+    return text
+
+
+def check(body, expected, label=None):
     """Compares a finished body with what the plan says it must be. Returns the log line, or raises with everything that
     is wrong, so that one run shows it all."""
-    name = expected["component"]
+    name = label or expected["component"]
     faces = [_surface(face) for face in items(body.faces)]
     wrong, unclear = [], 0
     try:
@@ -692,5 +706,5 @@ def check(body, expected):
             wrong.append("the volume differs from decad by %.3g" % error)
     futil.log(line, force_console=True)
     if wrong:
-        raise BuildError("%s: %s" % (name, "; ".join(wrong)))
+        raise BuildError("\n".join("%s: %s" % (name, one) for text in wrong for one in text.split("\n")))
     return line

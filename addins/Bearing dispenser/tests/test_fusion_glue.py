@@ -732,7 +732,7 @@ class FusionGlueTest(unittest.TestCase):
         gone = self.expected[0]["surfaces"][-1]
         body.faces[:] = [face for face in body.faces
                          if not self.build._matches(self.build._surface(face), gone)]
-        with self.assertRaisesRegex(self.build.BuildError, "points are wrong.*no face for"):
+        with self.assertRaisesRegex(self.build.BuildError, "(?s)points are wrong.*no face for"):
             self.build.check(body, self.expected[0])
 
     def test_a_missing_face_fails_the_check(self):
@@ -808,6 +808,31 @@ class EdgeMatchTest(unittest.TestCase):
             self.match([Edge(self.arc, self.UP)], [self.arc, self.line])
 
 
+class RoundFaceTest(unittest.TestCase):
+    def test_a_hole_seen_only_between_wider_cuts_is_listed(self):
+        """A hole of radius 1.3 through a block, whose wall is cut away at every height sampled by share."""
+        checks = gen("rt.checks")
+
+        def prism(low, high, points, curves, region):
+            return checks.Prism({"frame": {"origin": [0, 0, low], "u": [1, 0, 0], "v": [0, 1, 0]},
+                                 "distance": high - low, "sketch": {"points": points, "curves": curves},
+                                 "region": [region, []]})
+
+        def box(low, high, half):
+            corners = [[-half, -half], [half, -half], [half, half], [-half, half]]
+            return prism(low, high, corners, [["line", i, (i + 1) % 4, False] for i in range(4)], [0, 1, 2, 3])
+
+        hole = prism(0, 10, [[0, 0]], [["circle", 0, 1.3]], [0])
+        solid = checks.Cut(box(0, 10, 9), hole)
+        for middle in (2.3, 5.0, 8.1):
+            solid = checks.Cut(solid, box(middle - 0.5, middle + 0.5, 3))
+        listed = checks.body_checks(solid)[1]
+        self.assertEqual([s["radius"] for s in listed if s["kind"] == "cylinder"], [1.3])
+        for middle in (0.9, 3.6, 6.6, 9.3):
+            solid = checks.Cut(solid, box(middle - 1.2, middle + 1.2, 3))
+        self.assertEqual([s for s in checks.body_checks(solid)[1] if s["kind"] == "cylinder"], [])
+
+
 class FailureMessageTest(unittest.TestCase):
     """A failed command must show its error in a message box and tell Fusion to undo it."""
 
@@ -851,14 +876,39 @@ class FailureMessageTest(unittest.TestCase):
         self.failed_with("Open a Fusion design first.")
 
     def test_every_wrong_body_is_named(self):
-        def check(body, wanted):
-            raise self.command.build.BuildError("%s is wrong" % wanted)
+        def check(body, wanted, label):
+            raise self.command.build.BuildError("%s: first\n%s: second" % (label, label))
 
-        bodies = [{"body": 1}, {"body": 2}]
+        bodies = [{"body": 1, "component": "Levers"}, {"body": 2, "component": "Levers"}]
         self.command.entry = types.SimpleNamespace(plan=lambda values: ({"bodies": bodies}, ["Levers", "Nuts"]))
         self.command.build = types.SimpleNamespace(build=lambda *args: {1: None, 2: None}, check=check,
                                                    BuildError=self.command.build.BuildError)
-        self.failed_with("Levers is wrong\nNuts is wrong")
+        self.command.execute(self.args)
+        # The model is there, so it stays.
+        self.assertFalse(self.args.executeFailed)
+        shown, = self.command.ui.shown
+        for line in ("built and kept", "Levers body 1 of 2: first", "Levers body 1 of 2: second",
+                     "Levers body 2 of 2: second", "Build: 0123456789ab"):
+            self.assertIn(line, shown)
+
+    def test_a_failed_step_and_a_wrong_body_undo_the_build(self):
+        def build(design, plan, halfway, failures):
+            failures.append("Nuts: step 9 failed")
+            return {1: None}
+
+        def check(body, wanted, label):
+            raise self.command.build.BuildError("%s: a face" % label)
+
+        bodies = [{"body": 1, "component": "Levers"}, {"body": 2, "component": "Nuts"}]
+        self.command.entry = types.SimpleNamespace(plan=lambda values: ({"bodies": bodies}, [None, None]))
+        self.command.build = types.SimpleNamespace(build=build, check=check, BuildError=self.command.build.BuildError)
+        self.failed_with("Nuts: step 9 failed\nLevers body 1 of 1: a face")
+
+    def test_a_long_list_is_cut_in_the_box_and_whole_in_the_log(self):
+        self.command.show("Wrong.", ["line %d" % n for n in range(100)])
+        shown, = self.command.ui.shown
+        self.assertIn("line 29\n... and 70 more", shown)
+        self.assertNotIn("line 30", shown)
 
     def test_a_finished_build_shows_nothing(self):
         self.command.build = types.SimpleNamespace(build=lambda *args: {}, check=None,
