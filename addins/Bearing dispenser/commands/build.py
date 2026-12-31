@@ -1,0 +1,710 @@
+# Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
+"""Carries out a plan in Fusion and checks the result against it. Plan lengths are mm; Fusion's are cm."""
+
+import math
+import traceback
+
+import adsk.core
+import adsk.fusion
+
+from ..lib import addinkit as futil
+from ..lib.gen.rt.checks import Surface
+from ..lib.gen.rt.r3 import Vec
+
+SURFACE_LIMIT = 0.002  # mm
+VOLUME_LIMIT = 1e-3  # relative; the measured difference is logged
+EDGE_LIMIT = 0.001  # mm
+
+
+class BuildError(RuntimeError):
+    pass
+
+
+def require(value, step):
+    if not value:
+        raise BuildError("%s failed" % step)
+    return value
+
+
+def only_body(feature, what):
+    """The one body of a feature that makes or changes a single body."""
+    count = feature.bodies.count
+    if count != 1:
+        raise BuildError("find the %s body failed: Fusion lists %d bodies for it. %s" % (
+            what, count, feature.errorOrWarningMessage))
+    return feature.bodies.item(0)
+
+
+def items(collection):
+    return [collection.item(i) for i in range(collection.count)]
+
+
+def point3d(v):
+    return adsk.core.Point3D.create(v.x / 10, v.y / 10, v.z / 10)
+
+
+def origin_plane(component, frame):
+    """The origin plane the sketch frame lies in, or a construction plane parallel to one."""
+    origin = Vec(*frame["origin"])
+    normal = Vec(*frame["u"]).cross(Vec(*frame["v"]))
+    for axis, plane in (((0.0, 0.0, 1.0), component.xYConstructionPlane),
+                        ((0.0, 1.0, 0.0), component.xZConstructionPlane),
+                        ((1.0, 0.0, 0.0), component.yZConstructionPlane)):
+        if Vec(*axis).cross(normal).length() > 1e-12:
+            continue
+        if abs(origin.dot(Vec(*axis))) <= 1e-9:
+            return plane
+        # An offset goes along the plane's own normal, which Fusion chooses.
+        offset = origin.dot(_vec(plane.geometry.normal))
+        planes = component.constructionPlanes
+        definition = require(planes.createInput(), "define a plane")
+        require(definition.setByOffset(plane, adsk.core.ValueInput.createByReal(offset / 10)), "offset the plane")
+        return require(planes.add(definition), "add the plane")
+    raise BuildError("the sketch plane is not parallel to an origin plane")
+
+
+def origin_axis(component, axis):
+    origin, direction = Vec(*axis["origin"]), Vec(*axis["dir"]).unit()
+    for unit, found in (((1.0, 0.0, 0.0), component.xConstructionAxis),
+                        ((0.0, 1.0, 0.0), component.yConstructionAxis),
+                        ((0.0, 0.0, 1.0), component.zConstructionAxis)):
+        unit = Vec(*unit)
+        if unit.cross(direction).length() <= 1e-12 and origin.sub(unit.scale(origin.dot(unit))).length() <= 1e-9:
+            return found
+    return None
+
+
+def drawn_axis(drawing, axis):
+    """A construction line of the sketch along an axis that is no origin axis."""
+    origin, direction = Vec(*axis["origin"]), Vec(*axis["dir"]).unit()
+    ends = []
+    for point in (origin, origin.add(direction.scale(10))):
+        at = require(drawing.modelToSketchSpace(point3d(point)), "place the axis")
+        if abs(at.z) > 1e-7:
+            raise BuildError("the revolve axis is off its sketch plane")
+        ends.append(at)
+    line = require(drawing.sketchCurves.sketchLines.addByTwoPoints(*ends), "draw the axis")
+    line.isConstruction = True
+    return line
+
+
+def _draw_curves(drawing, data, place, place_at, made):
+    """Draws the curves that are not construction lines and returns them by their plan number."""
+    lines = drawing.sketchCurves.sketchLines
+    curves = {}
+    for number, curve in enumerate(data["curves"]):
+        if curve[0] == "circle":
+            _, center, radius = curve
+            drawn = require(drawing.sketchCurves.sketchCircles.addByCenterRadius(place(center), radius / 10),
+                            "draw a circle")
+            made.setdefault(center, drawn.centerSketchPoint)
+        elif curve[0] == "arc":
+            _, center, a, b = curve
+            drawn = _draw_arc(drawing, data["points"], center, a, b, place, place_at, made)
+        else:
+            _, a, b, construction = curve
+            if construction:
+                continue
+            drawn = require(lines.addByTwoPoints(place(a), place(b)), "draw a line")
+            made.setdefault(a, drawn.startSketchPoint)
+            made.setdefault(b, drawn.endSketchPoint)
+        curves[number] = drawn
+    return curves
+
+
+def _draw_arc(drawing, points, center, a, b, place, place_at, made):
+    """Draws the arc through its middle, so which way Fusion's sketch axes turn does not matter."""
+    (cx, cy), (ax, ay), (bx, by) = points[center], points[a], points[b]
+    begin = math.atan2(ay - cy, ax - cx)
+    half = ((math.atan2(by - cy, bx - cx) - begin) % (2 * math.pi)) / 2
+    radius = math.hypot(ax - cx, ay - cy)
+    middle = place_at(cx + radius * math.cos(begin + half), cy + radius * math.sin(begin + half))
+    drawn = require(drawing.sketchCurves.sketchArcs.addByThreePoints(place(a), middle, place(b)), "draw an arc")
+    for index in (a, b):
+        if index not in made:
+            want = place_at(*points[index])
+            made[index] = min((drawn.startSketchPoint, drawn.endSketchPoint),
+                              key=lambda p: _vec(p.geometry).sub(_vec(want)).length())
+    return drawn
+
+
+def draw(component, op):
+    """Draws the plan's sketch and returns the Fusion sketch and its curves in plan order."""
+    frame = {k: Vec(*v) for k, v in op["frame"].items()}
+    drawing = require(component.sketches.add(origin_plane(component, op["frame"])), "create sketch")
+    data = op["sketch"]
+    made = {}
+
+    def place_at(x, y):
+        world = frame["origin"].add(frame["u"].scale(x)).add(frame["v"].scale(y))
+        at = require(drawing.modelToSketchSpace(point3d(world)), "place a sketch point")
+        if abs(at.z) > 1e-7:
+            raise BuildError("a sketch point is off its plane")
+        return at
+
+    def place(index):
+        return made[index] if index in made else place_at(*data["points"][index])
+
+    return drawing, _draw_curves(drawing, data, place, place_at, made)
+
+
+def find_profile(drawing, curves, region):
+    """The profile whose loops use exactly the region's curves."""
+    wanted = [region[0]] + region[1]
+    found = []
+    for i in range(drawing.profiles.count):
+        profile = drawing.profiles.item(i)
+        loops = []
+        for j in range(profile.profileLoops.count):
+            loop = profile.profileLoops.item(j)
+            numbers = set()
+            for k in range(loop.profileCurves.count):
+                entity = loop.profileCurves.item(k).sketchEntity
+                number = next((n for n, curve in curves.items() if curve == entity), None)
+                if number is None:
+                    raise BuildError("a profile uses a curve the plan did not draw")
+                numbers.add(number)
+            loops.append((loop.isOuter, sorted(numbers)))
+        outer = [numbers for is_outer, numbers in loops if is_outer]
+        holes = sorted(numbers for is_outer, numbers in loops if not is_outer)
+        if len(outer) == 1 and [outer[0]] + holes == wanted:
+            found.append(profile)
+    if len(found) != 1:
+        raise BuildError("found %d profiles for the planned region" % len(found))
+    return found[0]
+
+
+def revolve(component, op):
+    drawing, curves = draw(component, op)
+    axis = origin_axis(component, op["axis"]) or drawn_axis(drawing, op["axis"])
+    profile = find_profile(drawing, curves, op["region"])
+    features = component.features.revolveFeatures
+    definition = require(features.createInput(profile, axis,
+                                              adsk.fusion.FeatureOperations.NewBodyFeatureOperation),
+                         "define revolve")
+    require(definition.setAngleExtent(False, adsk.core.ValueInput.createByReal(2 * math.pi)), "set the angle")
+    feature = require(features.add(definition), "revolve")
+    body = only_body(feature, "revolved")
+    drawing.isLightBulbOn = False
+    return body
+
+
+def extrude(component, op, target=None):
+    """Extrudes a new body, or with a target, cuts the extrusion from it."""
+    drawing, curves = draw(component, op)
+    profile = find_profile(drawing, curves, op["region"])
+    features = component.features.extrudeFeatures
+    operation = (adsk.fusion.FeatureOperations.CutFeatureOperation if target
+                 else adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
+    definition = require(features.createInput(profile, operation), "define extrude")
+    if target:
+        definition.participantBodies = [target]
+    distance = adsk.fusion.DistanceExtentDefinition.create(adsk.core.ValueInput.createByReal(op["distance"] / 10))
+    require(definition.setOneSideExtent(distance, adsk.fusion.ExtentDirections.PositiveExtentDirection),
+            "set the distance")
+    feature = require(features.add(definition), "extrude")
+    body = only_body(feature, "extruded")
+    drawing.isLightBulbOn = False
+    return body
+
+
+def combine(component, kind, target, *others):
+    """Cuts the other bodies from the target, or joins them to it."""
+    features = component.features.combineFeatures
+    tools = adsk.core.ObjectCollection.create()
+    for tool in others:
+        require(tools.add(tool), "collect the tool")
+    definition = require(features.createInput(target, tools), "define %s" % kind)
+    definition.operation = {"cut": adsk.fusion.FeatureOperations.CutFeatureOperation,
+                            "union": adsk.fusion.FeatureOperations.JoinFeatureOperation,
+                            "intersect": adsk.fusion.FeatureOperations.IntersectFeatureOperation}[kind]
+    feature = require(features.add(definition), kind)
+    return only_body(feature, kind)
+
+
+def loft(component, op):
+    features = component.features.loftFeatures
+    definition = require(features.createInput(adsk.fusion.FeatureOperations.NewBodyFeatureOperation), "define loft")
+    drawings = []
+    for section in op["sections"]:
+        drawing, curves = draw(component, section)
+        require(definition.loftSections.add(find_profile(drawing, curves, section["region"])), "add a loft section")
+        drawings.append(drawing)
+    feature = require(features.add(definition), "loft")
+    body = only_body(feature, "lofted")
+    for drawing in drawings:
+        drawing.isLightBulbOn = False
+    return body
+
+
+def copy(component, source):
+    feature = require(component.features.copyPasteBodies.add(source), "copy")
+    return only_body(feature, "copied")
+
+
+def move(component, body, matrix):
+    """Moves a body by the plan's matrix. A free move applies it in the top-level frame, which is the component's own
+    only because every component sits at the origin. A motion that moves nothing makes no feature: the reference does
+    not say whether Fusion accepts one."""
+    if (matrix["x"], matrix["y"], matrix["z"], matrix["t"]) == ([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]):
+        return body
+    transform = adsk.core.Matrix3D.create()
+    origin = adsk.core.Point3D.create(*(c / 10 for c in matrix["t"]))
+    axes = [adsk.core.Vector3D.create(*matrix[k]) for k in ("x", "y", "z")]
+    require(transform.setWithCoordinateSystem(origin, *axes), "define the motion")
+    bodies = adsk.core.ObjectCollection.create()
+    require(bodies.add(body), "collect the body")
+    features = component.features.moveFeatures
+    definition = require(features.createInput2(bodies), "define move")
+    require(definition.defineAsFreeMove(transform), "set the motion")
+    feature = require(features.add(definition), "move")
+    return only_body(feature, "moved")
+
+
+def _corners(body):
+    """The points where three or more edges meet. A full circle's vertex is left out: Fusion chooses its place."""
+    return [_vec(vertex.geometry, 10) for vertex in items(body.vertices) if vertex.edges.count >= 3]
+
+
+def _same_corners(found, wanted):
+    return len(found) == len(wanted) and all(
+        any(p.sub(q).length() <= EDGE_LIMIT for q in wanted) for p in found) and all(
+        any(p.sub(q).length() <= EDGE_LIMIT for q in found) for p in wanted)
+
+
+def mirror(component, source, frame):
+    """A second body, the source reflected through the frame's plane.
+
+    The feature's own body list is not used to find it: a run showed that it does not hold exactly the new body. The new
+    body is the one in the component whose corners are the source's, reflected.
+    """
+    normal, origin = Vec(*frame["u"]).cross(Vec(*frame["v"])).unit(), Vec(*frame["origin"])
+    corners = require(_corners(source), "read the corners of the body to mirror")
+    wanted = [p.sub(normal.scale(2 * p.sub(origin).dot(normal))) for p in corners]
+    if _same_corners(corners, wanted):
+        raise BuildError("the body is its own mirror image, so the new one cannot be told from it")
+    entities = adsk.core.ObjectCollection.create()
+    require(entities.add(source), "collect the body")
+    features = component.features.mirrorFeatures
+    definition = require(features.createInput(entities, origin_plane(component, frame)), "define mirror")
+    definition.isCombine = False
+    feature = require(features.add(definition), "mirror")
+    bodies = items(component.bRepBodies)
+    found = [body for body in bodies if _same_corners(_corners(body), wanted)]
+    if len(found) != 1:
+        raise BuildError("find the mirrored body failed: %d of the component's %d bodies fit, and Fusion lists %d for "
+                         "the mirror. %s" % (len(found), len(bodies), feature.bodies.count,
+                                             feature.errorOrWarningMessage))
+    return found[0]
+
+
+def _cast(kind, geometry):
+    """The geometry as that kind, or None. A degenerate edge of a revolved body has no geometry at all."""
+    return None if geometry is None else kind.cast(geometry)
+
+
+def _round(geometry):
+    return _cast(adsk.core.Circle3D, geometry) or _cast(adsk.core.Arc3D, geometry)
+
+
+def rim_edges(body, rim):
+    """The edges the rim rule takes: every loop of min_length or more on each face of min_area or more in the plane."""
+    normal = Vec(*rim["normal"])
+    in_plane = []
+    for i in range(body.faces.count):
+        face = body.faces.item(i)
+        plane = _cast(adsk.core.Plane, face.geometry)
+        if (plane and abs(_vec(plane.normal).unit().dot(normal)) > 1 - 1e-9
+                and abs(_vec(plane.origin, 10).dot(normal) - rim["offset"]) <= SURFACE_LIMIT):
+            in_plane.append(face)
+    require(in_plane, "find the faces in the rim plane at %g" % rim["offset"])
+    taken = []
+    for face in in_plane:
+        area = face.area * 100
+        if abs(area - rim["min_area"]) <= 0.01 * rim["min_area"]:
+            raise BuildError("a face of %.1f mm2 is too close to the limit to call" % area)
+        if area < rim["min_area"]:
+            continue
+        for j in range(face.loops.count):
+            loop = face.loops.item(j)
+            edges = [loop.edges.item(k) for k in range(loop.edges.count)]
+            length = sum(edge.length for edge in edges) * 10
+            if abs(length - rim["min_length"]) <= 0.01 * rim["min_length"]:
+                raise BuildError("a loop of %.1f mm is too close to the limit to call" % length)
+            if length >= rim["min_length"]:
+                taken += edges
+    return taken
+
+
+def _on_piece(at, piece, normal):
+    """Whether the point is on the planned line or arc, within EDGE_LIMIT."""
+    a, b = Vec(*piece["a"]), Vec(*piece["b"])
+    if "inward" in piece:
+        along = b.sub(a)
+        t = max(0.0, min(1.0, at.sub(a).dot(along) / along.dot(along)))
+        return at.sub(a.add(along.scale(t))).length() <= EDGE_LIMIT
+    centre = Vec(*piece["centre"])
+    d = at.sub(centre)
+    if abs(d.length() - piece["radius"]) > EDGE_LIMIT or abs(d.dot(normal)) > EDGE_LIMIT:
+        return False
+
+    def turned(v):
+        start = a.sub(centre)
+        return (math.atan2(start.cross(v).dot(normal), start.dot(v)) * piece["turn"]) % (2 * math.pi)
+
+    slack = EDGE_LIMIT / piece["radius"]
+    angle = turned(d)
+    return angle <= (turned(b.sub(centre)) or 2 * math.pi) + slack or angle >= 2 * math.pi - slack
+
+
+def edge_points(edge, line, circle, normal):
+    """Points in mm along an edge: both ends, the point Fusion gives on it, and on a straight or round one some between.
+
+    They come from the edge's geometry. Its evaluator refuses a parameter outside the edge's range, which one computed
+    from the two ends of the range can be by rounding.
+    """
+    on_edge = _vec(edge.pointOnEdge, 10)
+    if circle and abs(edge.length - 2 * math.pi * circle.radius) * 10 <= EDGE_LIMIT:
+        begin, end, swept = on_edge, on_edge, 2 * math.pi
+    else:
+        begin, end, swept = _vec(edge.startVertex.geometry, 10), _vec(edge.endVertex.geometry, 10), None
+    fractions = (0.03, 0.25, 0.5, 0.75, 0.97)
+    if not line and not circle:
+        return [begin, end, on_edge]
+    if line:
+        return [begin, end, on_edge] + [begin.add(end.sub(begin).scale(f)) for f in fractions]
+    centre = _vec(circle.center, 10)
+    start = begin.sub(centre)
+
+    def turned(p):
+        d = p.sub(centre)
+        return math.atan2(start.cross(d).dot(normal), start.dot(d)) % (2 * math.pi)
+
+    if swept is None:
+        # The edge goes round the side its own point is on.
+        swept = turned(end)
+        if turned(on_edge) > swept:
+            swept -= 2 * math.pi
+    across = normal.cross(start)
+    return [begin, end, on_edge] + [
+        centre.add(start.scale(math.cos(swept * f))).add(across.scale(math.sin(swept * f))) for f in fractions]
+
+
+def match_edges(edges, planned, normal):
+    """Every chosen edge lies on a planned piece of its kind, and together they are as long as the planned pieces."""
+    for edge in edges:
+        line, circle = _cast(adsk.core.Line3D, edge.geometry), _round(edge.geometry)
+        points = edge_points(edge, line, circle, normal)
+        # Fusion can store a straight or round edge as a free-form curve. Then its points alone decide.
+        kind = [p for p in planned if not (line or circle) or
+                ("inward" in p if line else "centre" in p and abs(p["radius"] - circle.radius * 10) <= EDGE_LIMIT)]
+        for at in points:
+            if not any(_on_piece(at, piece, normal) for piece in kind):
+                raise BuildError("the rim has an edge that is not planned, at %s" % [round(c, 4) for c in at.list()])
+    found, wanted = sum(edge.length for edge in edges) * 10, sum(piece["length"] for piece in planned)
+    if abs(found - wanted) > EDGE_LIMIT * len(planned):
+        raise BuildError("the rim's edges are %.4f mm long, the planned ones %.4f" % (found, wanted))
+
+
+def chamfer(component, body, op):
+    edges = rim_edges(body, op)
+    match_edges(edges, op["edges"], Vec(*op["normal"]))
+    collection = adsk.core.ObjectCollection.create()
+    for edge in edges:
+        require(collection.add(edge), "collect an edge")
+    features = component.features.chamferFeatures
+    definition = require(features.createInput2(), "define chamfer")
+    size = adsk.core.ValueInput.createByReal(op["size"] / 10)
+    require(definition.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection, size, False), "set the setback")
+    feature = require(features.add(definition), "chamfer")
+    return only_body(feature, "chamfered")
+
+
+def underhead(component, target, op):
+    """Rounds the circle edge of the shank's radius in the head's underside, whole or in arcs."""
+    edges = adsk.core.ObjectCollection.create()
+    found = 0
+    for edge in items(target.edges):
+        circle = _round(edge.geometry)
+        if (circle and abs(circle.radius * 10 - op["shank"]) <= SURFACE_LIMIT
+                and _vec(circle.center, 10).sub(Vec(0.0, 0.0, op["height"])).length() <= SURFACE_LIMIT):
+            require(edges.add(edge), "collect the edge")
+            found += 1
+    require(found, "find the underhead edge")
+    features = component.features.filletFeatures
+    definition = require(features.createInput(), "define fillet")
+    radius = adsk.core.ValueInput.createByReal(op["radius"] / 10)
+    require(definition.edgeSetInputs.addConstantRadiusEdgeSet(edges, radius, False), "set the radius")
+    feature = require(features.add(definition), "fillet")
+    return only_body(feature, "filleted")
+
+
+def owners(plan):
+    """The component of each body number: a body that a step uses up belongs to its result's component."""
+    out = {b["body"]: b["component"] for b in plan["bodies"]}
+    for op in reversed(plan["ops"]):
+        if op["kind"] == "remove":
+            continue
+        for number in op["inputs"]:
+            out[number] = out[op["output"]]
+    return out
+
+
+def build(design, plan, halfway=None, failures=None):
+    """Runs the plan and returns the body of each finished body number. halfway is called after the first step.
+
+    A step that fails ends the build. With a list for failures it goes there instead, and only the rest of its component
+    is left out, so that one run shows what is wrong in every component.
+    """
+    if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
+        raise BuildError("enable design history before building")
+    components, bodies, stopped = {}, {}, set()
+    owner = owners(plan)
+    for step, op in enumerate(plan["ops"]):
+        name = owner[op["inputs"][0] if op["kind"] == "remove" else op["output"]]
+        if name in stopped:
+            continue
+        try:
+            _step(design, components, bodies, name, op)
+            for rim in plan.get("empty", []):
+                if rim["after"] == step + 1:
+                    taken = rim_edges(bodies[rim["body"]], rim)
+                    require(not taken, "leave the plane at %g sharp: the rule takes %d edges" % (
+                        rim["offset"], len(taken)))
+        except Exception as exc:
+            text = "step %d, %s at %s: %s" % (step + 1, op["kind"], op["at"], exc)
+            if failures is None:
+                raise BuildError(text) from exc
+            futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
+            failures.append("%s: %s" % (name, text))
+            stopped.add(name)
+        if halfway and step == 0:
+            halfway()
+    for name, component in components.items():
+        futil.log("%s holds %d bodies, planned %d" % (
+            name, component.bRepBodies.count, sum(b["component"] == name for b in plan["bodies"])), force_console=True)
+    return bodies
+
+
+def _step(design, components, bodies, name, op):
+    """Carries out one step in the component of that name and files its body under the step's output number."""
+    if name not in components:
+        occurrence = require(design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create()),
+                             "create component")
+        occurrence.component.name = name
+        components[name] = occurrence.component
+    if op["kind"] == "revolve":
+        body = revolve(components[name], op)
+    elif op["kind"] == "extrude":
+        body = extrude(components[name], op)
+    elif op["kind"] == "cutextrude":
+        body = extrude(components[name], op, bodies.pop(op["inputs"][0]))
+    elif op["kind"] == "underhead":
+        body = underhead(components[name], bodies.pop(op["inputs"][0]), op)
+    elif op["kind"] in ("cut", "union", "intersect"):
+        body = combine(components[name], op["kind"], *[bodies.pop(number) for number in op["inputs"]])
+    elif op["kind"] == "loft":
+        body = loft(components[name], op)
+    elif op["kind"] == "copy":
+        body = copy(components[name], bodies[op["inputs"][0]])
+    elif op["kind"] == "mirror":
+        body = mirror(components[name], bodies[op["inputs"][0]], op["frame"])
+    elif op["kind"] == "chamfer":
+        body = chamfer(components[name], bodies.pop(op["inputs"][0]), op)
+    elif op["kind"] == "transform":
+        body = move(components[name], bodies.pop(op["inputs"][0]), op["matrix"])
+    elif op["kind"] == "remove":
+        require(components[name].features.removeFeatures.add(bodies.pop(op["inputs"][0])), "remove")
+        return
+    else:
+        raise BuildError("no Fusion calls for %s" % op["kind"])
+    require(body.isSolid, "solid check")
+    body.name = name
+    bodies[op["output"]] = body
+
+
+def _vec(point, scale=1.0):
+    return Vec(point.x * scale, point.y * scale, point.z * scale)
+
+
+def _surface(face):
+    """(kind, origin in mm, unit axis, radius in mm, half angle) of a face, and points on a flat or free-form one."""
+    geometry = face.geometry
+    plane = _cast(adsk.core.Plane, geometry)
+    if plane:
+        return "plane", _vec(plane.origin, 10), _vec(plane.normal).unit(), 0.0, 0.0, _face_points(face)
+    cylinder = _cast(adsk.core.Cylinder, geometry)
+    if cylinder:
+        return "cylinder", _vec(cylinder.origin, 10), _vec(cylinder.axis).unit(), cylinder.radius * 10, 0.0, []
+    cone = _cast(adsk.core.Cone, geometry)
+    if cone:
+        return "cone", _vec(cone.origin, 10), _vec(cone.axis).unit(), cone.radius * 10, cone.halfAngle, []
+    torus = _cast(adsk.core.Torus, geometry)
+    if torus:
+        # The last number is the tube's radius here.
+        return ("torus", _vec(torus.origin, 10), _vec(torus.axis).unit(), torus.majorRadius * 10,
+                torus.minorRadius * 10, [])
+    kind = "face without geometry" if geometry is None else geometry.objectType
+    return kind, None, None, 0.0, 0.0, _face_points(face)
+
+
+def _face_points(face):
+    """Points of a face in mm: one inside it, its corners, and one on each of its edges."""
+    points = [face.pointOnFace] + [vertex.geometry for vertex in items(face.vertices)]
+    return [_vec(p, 10) for p in points + [edge.pointOnEdge for edge in items(face.edges)]]
+
+
+def _lies_on(points, surface):
+    """Whether a face with these points lies on the surface. Seven is what a triangle gives."""
+    if len(points) < 7:
+        return False
+    planned = Surface(surface["kind"], Vec(*surface["origin"]), Vec(*surface["axis"]), surface["radius"],
+                      surface["angle"], surface["minor"])
+    return all(planned.distance(p) <= SURFACE_LIMIT for p in points)
+
+
+def _matches(face, surface):
+    """Whether a face read by _surface lies on the planned surface. A loft's flat side can come back as a free-form
+    face, or as a plane turned by rounding, and then the face's own points decide."""
+    kind, origin, axis, radius, angle, points = face
+    if origin is None:
+        return _lies_on(points, surface)
+    if kind != surface["kind"]:
+        return False
+    direction = Vec(*surface["axis"])
+    if axis.cross(direction).length() > 1e-6:
+        return kind == "plane" and _lies_on(points, surface)
+    offset = origin.sub(Vec(*surface["origin"]))
+    along = offset.dot(direction)
+    if kind == "plane":
+        return abs(along) <= SURFACE_LIMIT
+    if kind == "torus":
+        return (offset.length() <= SURFACE_LIMIT and abs(radius - surface["radius"]) <= SURFACE_LIMIT
+                and abs(angle - surface["minor"]) <= SURFACE_LIMIT)
+    across = offset.sub(direction.scale(along)).length()
+    if across > SURFACE_LIMIT:
+        return False
+    if kind == "cylinder":
+        return abs(radius - surface["radius"]) <= SURFACE_LIMIT
+    # A cone: the face's own circle must lie on the planned cone, at the planned angle.
+    expected = abs(along) * math.tan(surface["angle"])
+    return abs(radius - expected) <= SURFACE_LIMIT and abs(abs(angle) - surface["angle"]) <= 1e-6
+
+
+def check_named(body, features):
+    """Each named feature: the first clear answer about its points decides."""
+    wrong = []
+    inside = adsk.fusion.PointContainment.PointInsidePointContainment
+    outside = adsk.fusion.PointContainment.PointOutsidePointContainment
+    for feature in features:
+        for point in feature["points"]:
+            found = body.pointContainment(point3d(Vec(*point)))
+            if found in (inside, outside):
+                if found != (inside if feature["inside"] else outside):
+                    wrong.append("%s: expected %s at %s" % (
+                        feature["name"], "solid" if feature["inside"] else "empty", [round(c, 4) for c in point]))
+                break
+        else:
+            wrong.append("%s: no point gives a clear answer" % feature["name"])
+    if wrong:
+        raise BuildError("\n".join(wrong))
+
+
+def check_faces(body, readings):
+    """Each face reading: a flat face of the body facing along Y at the level, on that side of that knob."""
+    found = []
+    for i in range(body.faces.count):
+        face = body.faces.item(i)
+        plane = _cast(adsk.core.Plane, face.geometry)
+        if not plane or abs(abs(_vec(plane.normal).unit().y) - 1) > 1e-9:
+            continue
+        found.append(_vec(face.pointOnFace, 10))
+    wrong = []
+    for reading in readings:
+        x, z = reading["centre"]
+        if not any(abs(p.y - reading["level"]) <= SURFACE_LIMIT and 6 < math.hypot(p.x - x, p.z - z) < 11
+                   and round((math.degrees(math.atan2(p.z - z, x - p.x)) - 90) / 60) % 6 == reading["face"]
+                   for p in found):
+            wrong.append("%s: no face at Y %.3f" % (reading["name"], reading["level"]))
+    if wrong:
+        raise BuildError("\n".join(wrong))
+
+
+def check_points(body, probes):
+    """Each probe point answers as planned. Fusion can also say "on the surface" or "unknown". That is no pass: another
+    point on the same side of the same face must then give the planned answer."""
+    inside = adsk.fusion.PointContainment.PointInsidePointContainment
+    outside = adsk.fusion.PointContainment.PointOutsidePointContainment
+    wrong, unclear, passed = [], [], set()
+    for probe in probes:
+        side = (probe["surface"], probe["inside"])
+        found = body.pointContainment(point3d(Vec(*probe["point"])))
+        if found == (inside if probe["inside"] else outside):
+            passed.add(side)
+            continue
+        text = "point %s expected %s, got %d" % ([round(c, 4) for c in probe["point"]],
+                                           "inside" if probe["inside"] else "outside", found)
+        if found in (inside, outside):
+            wrong.append(text)
+        else:
+            unclear.append((side, text))
+    wrong += [text for side, text in unclear if side not in passed]
+    if wrong:
+        raise BuildError("%d of %d points are wrong\n%s" % (len(wrong), len(probes), "\n".join(wrong)))
+    return len(unclear)
+
+
+def check_surfaces(faces, surfaces):
+    """Every planned surface has a face, and every face a planned surface."""
+    missing = [s for s in surfaces if not any(_matches(face, s) for face in faces)]
+    extra = [face for face in faces if not any(_matches(face, s) for s in surfaces)]
+    wrong = ["no face for the planned %s" % _described(
+        s["kind"], Vec(*s["origin"]), Vec(*s["axis"]), s["radius"], s["minor"] if s["kind"] == "torus" else s["angle"])
+        for s in missing]
+    wrong += ["unplanned face: %s" % _described(*face[:5]) for face in extra]
+    if wrong:
+        raise BuildError("\n".join(wrong))
+
+
+def _described(kind, origin, axis, radius, angle):
+    text = kind
+    if origin:
+        text += " at %s along %s" % ([round(c, 4) for c in origin.list()], [round(c, 4) for c in axis.list()])
+    if radius:
+        text += " radius %.4f" % radius
+    if angle:
+        text += (" tube radius %.4f" if kind == "torus" else " half angle %.4f") % angle
+    return text
+
+
+def check(body, expected, label=None):
+    """Compares a finished body with what the plan says it must be. Returns the log line, or raises with everything that
+    is wrong, so that one run shows it all."""
+    name = label or expected["component"]
+    faces = [_surface(face) for face in items(body.faces)]
+    wrong, unclear = [], 0
+    try:
+        unclear = check_points(body, expected["probes"])
+    except BuildError as exc:
+        wrong.append(str(exc))
+    for test, *args in ((check_surfaces, faces, expected["surfaces"]), (check_named, body, expected.get("named", [])),
+                        (check_faces, body, expected.get("faces", []))):
+        try:
+            test(*args)
+        except BuildError as exc:
+            wrong.append(str(exc))
+    freeform = sum(face[1] is None for face in faces)
+    line = "%s points=%d unclear=%d faces=%d freeform=%d named=%d readings=%d" % (
+        name, len(expected["probes"]), unclear, len(faces), freeform, len(expected.get("named", [])),
+        len(expected.get("faces", [])))
+    if "volume" in expected:
+        properties = body.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy)
+        volume = properties.volume * 1000
+        error = (volume - expected["volume"]) / expected["volume"]
+        line += " volume_mm3=%.6f decad_mm3=%.6f relative=%.3g" % (volume, expected["volume"], error)
+        if abs(error) > VOLUME_LIMIT:
+            wrong.append("the volume differs from decad by %.3g" % error)
+    futil.log(line, force_console=True)
+    if wrong:
+        raise BuildError("\n".join("%s: %s" % (name, one) for text in wrong for one in text.split("\n")))
+    return line

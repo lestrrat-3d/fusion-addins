@@ -1,0 +1,13 @@
+{
+    "author": "lestrrat-3d",
+    "autodeskProduct": "Fusion",
+    "description": {
+        "": "A two-lane honeycomb-wall dispenser for 605 to 608 bearings"
+    },
+    "editEnabled": true,
+    "id": "d04f7aac-f9b0-44dc-9c92-efc0995faa89",
+    "runOnStartup": false,
+    "supportedOS": "windows|mac",
+    "type": "addin",
+    "version": ""
+}
