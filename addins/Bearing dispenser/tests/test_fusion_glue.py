@@ -1,0 +1,630 @@
+# Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
+"""Runs the Fusion half against stand-in adsk objects, to show the call order, the units and the checks.
+
+The stand-ins answer from what was drawn, in cm, so a unit mistake or a wrong curve shows. They say nothing about how
+Fusion itself behaves.
+"""
+
+import math
+import sys
+import types
+import unittest
+
+from load import NAME, gen, package, records, ROOT, plan_for
+
+
+class Point3D:
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
+
+    @property
+    def geometry(self):
+        return self
+
+    @staticmethod
+    def create(x, y, z):
+        return Point3D(x, y, z)
+
+
+class Cast:
+    def __init__(self, kind, **values):
+        self.kind = kind
+        self.__dict__.update(values)
+
+
+def caster(kind):
+    return types.SimpleNamespace(cast=lambda g: g if g.kind == kind else None)
+
+
+class Many(list):
+    count = property(len)
+
+    def item(self, i):
+        return self[i]
+
+
+# For each origin plane: its u and v directions in the world. A sketch's (x, y, z) is (along u, along v, off it).
+PLANES = {"xy": ((1, 0, 0), (0, 1, 0)), "xz": ((1, 0, 0), (0, 0, 1)), "yz": ((0, 1, 0), (0, 0, 1))}
+AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+
+
+class OriginPlane(str):
+    def __new__(cls, name, normal):
+        plane = super().__new__(cls, name)
+        plane.geometry = types.SimpleNamespace(normal=Point3D(*normal))
+        return plane
+
+
+class Line:
+    isConstruction = False
+
+    def __init__(self, a, b):
+        self.startSketchPoint, self.endSketchPoint = a, b
+
+
+class Arc:
+    def __init__(self, a, middle, b):
+        self.startSketchPoint, self.middle, self.endSketchPoint = a, middle, b
+
+
+class Circle:
+    def __init__(self, center, radius):
+        self.centerSketchPoint, self.radius = center, radius
+
+
+class Curves(Many):
+    def addByTwoPoints(self, a, b):
+        self.append(Line(a, b))
+        return self[-1]
+
+    def addByThreePoints(self, a, middle, b):
+        self.append(Arc(a, middle, b))
+        return self[-1]
+
+    def addByCenterRadius(self, center, radius):
+        self.append(Circle(center, radius))
+        return self[-1]
+
+
+def inside_loop(lines, p):
+    inside = False
+    for c in lines:
+        a, b = c.startSketchPoint, c.endSketchPoint
+        if (a.y > p.y) != (b.y > p.y) and p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y):
+            inside = not inside
+    return inside
+
+
+class Sketch:
+    def __init__(self, plane, height=0.0):
+        self.plane, self.height = plane, height
+        self.sketchCurves = types.SimpleNamespace(sketchLines=Curves(), sketchCircles=Curves(), sketchArcs=Curves())
+
+    def modelToSketchSpace(self, p):
+        u, v = PLANES[self.plane]
+        normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        x, y, z = (sum(a * b for a, b in zip((p.x, p.y, p.z), axis)) for axis in (u, v, normal))
+        return Point3D(x, y, z - self.height)
+
+    @property
+    def profiles(self):
+        """Every region: a loop of lines or a circle, with the circles inside a loop as its holes."""
+        circles = list(self.sketchCurves.sketchCircles)
+        lines = [line for line in self.sketchCurves.sketchLines if not line.isConstruction]
+        loops, rest = [], lines + list(self.sketchCurves.sketchArcs)
+        while rest:
+            loop = [rest.pop(0)]
+            first, last = loop[0].startSketchPoint, loop[0].endSketchPoint
+            while last is not first:
+                # A profile does not care which way a line was drawn.
+                following = next(c for c in rest if last in (c.startSketchPoint, c.endSketchPoint))
+                last = following.endSketchPoint if following.startSketchPoint is last else following.startSketchPoint
+                loop.append(following)
+                rest.remove(following)
+            loops.append(loop)
+        regions = [(loop, [c for c in circles if inside_loop(loop, c.centerSketchPoint)]) for loop in loops]
+        regions += [([circle], []) for circle in circles]
+
+        def made(curves, is_outer):
+            return types.SimpleNamespace(isOuter=is_outer, profileCurves=Many(
+                types.SimpleNamespace(sketchEntity=c) for c in curves))
+
+        return Many(types.SimpleNamespace(
+            sketch=self, outer=outer, holes=holes,
+            profileLoops=Many([made(outer, True)] + [made([h], False) for h in holes])) for outer, holes in regions)
+
+
+def operation(profile):
+    """The plan operation that the drawn profile amounts to, in mm, as far as its sketch goes."""
+    points, curves, numbers = [], [], {}
+    u, v = PLANES[profile.sketch.plane]
+    third = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+
+    def point(p):
+        at = (round(p.x, 9), round(p.y, 9))
+        if at not in numbers:
+            numbers[at] = len(points)
+            points.append([p.x * 10, p.y * 10])
+        return numbers[at]
+
+    def add(c):
+        if isinstance(c, Arc):
+            a, m, b = c.startSketchPoint, c.middle, c.endSketchPoint
+            d = 2 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y))
+            squares = [p.x * p.x + p.y * p.y for p in (a, m, b)]
+            x = (squares[0] * (m.y - b.y) + squares[1] * (b.y - a.y) + squares[2] * (a.y - m.y)) / d
+            y = (squares[0] * (b.x - m.x) + squares[1] * (a.x - b.x) + squares[2] * (m.x - a.x)) / d
+            # The plan's arcs run counter-clockwise; d is above zero when a, m and b do.
+            first, last = (a, b) if d > 0 else (b, a)
+            centre = Point3D(x, y, 0)
+            curves.append(["arc", point(centre), point(first), point(last)])
+        elif isinstance(c, Circle):
+            curves.append(["circle", point(c.centerSketchPoint), c.radius * 10])
+        else:
+            curves.append(["line", point(c.startSketchPoint), point(c.endSketchPoint), False])
+        return len(curves) - 1
+
+    region = [[add(c) for c in profile.outer], [[add(c)] for c in profile.holes]]
+    origin = [profile.sketch.height * 10 * c for c in third]
+    return {"frame": {"origin": origin, "u": list(u), "v": list(v)},
+            "sketch": {"points": points, "curves": curves}, "region": region}
+
+
+class Edge:
+    """An edge of a face in a rim plane, standing for one planned piece."""
+
+    def __init__(self, piece, normal):
+        self.piece, self.normal = piece, normal
+        self.length = piece["length"] / 10
+        if "inward" in piece:
+            self.geometry = Cast("line")
+        else:
+            self.geometry = Cast("circle", radius=piece["radius"] / 10,
+                                 center=Point3D(*(c / 10 for c in piece["centre"])))
+        self.evaluator = self
+
+    def getParameterExtents(self):
+        return True, 0.0, 1.0
+
+    def getPointAtParameter(self, t):
+        r3 = gen("rt.r3")
+        a, b = r3.Vec(*self.piece["a"]), r3.Vec(*self.piece["b"])
+        if "inward" in self.piece:
+            at = a.add(b.sub(a).scale(t))
+        else:
+            centre = r3.Vec(*self.piece["centre"])
+            start, normal = a.sub(centre), r3.Vec(*self.normal)
+            end, turn = b.sub(centre), self.piece["turn"]
+            swept = (math.atan2(start.cross(end).dot(normal), start.dot(end)) * turn) % (2 * math.pi)
+            angle = (swept or 2 * math.pi) * turn * t
+            at = centre.add(start.scale(math.cos(angle))).add(normal.cross(start).scale(math.sin(angle)))
+        return True, Point3D(*(c / 10 for c in at.list()))
+
+
+def rim_faces(solid, normal, offset):
+    """Stand-in faces in a rim plane, with their areas, loops and edges."""
+    rim, r3 = gen("rt.rim"), gen("rt.r3")
+    plane, found = rim.faces(solid, r3.Vec(*normal), offset)
+    out = []
+    for area, loops in found:
+        made = Many(types.SimpleNamespace(edges=Many(Edge(p, normal) for p in rim.edges(solid, plane, [loop])))
+                    for loop in loops)
+        out.append(types.SimpleNamespace(
+            geometry=Cast("plane", origin=Point3D(*(c * offset / 10 for c in normal)), normal=Point3D(*normal)),
+            area=area / 100, loops=made, pointOnFace=Point3D(0, 0, 0)))
+    return out
+
+
+def chamfered_in(solid, normal, offset):
+    """Whether a chamfer in that plane is part of the solid."""
+    checks = gen("rt.checks")
+    if isinstance(solid, checks.Chamfered):
+        if solid.normal.list() == list(normal) and abs(solid.offset - offset) < 1e-9:
+            return True
+    parts = [getattr(solid, name) for name in ("solid", "target", "a") if hasattr(solid, name)]
+    return any(chamfered_in(part, normal, offset) for part in parts + list(getattr(solid, "parts", [])))
+
+
+class Body:
+    """A body that answers from the solid its features amount to."""
+
+    isSolid = True
+
+    def __init__(self, solid, wrong_point=False, rims=()):
+        self.solid, self.wrong_point = solid, wrong_point
+        # The planes the plan's rim rules look in, as (normal, offset): faces there carry loops and edges.
+        self.rims = rims
+        # A cut's volume is not worked out here: the test sets it, in cm3.
+        self.volume = None
+        self._faces = self._edges = None
+
+    @property
+    def faces(self):
+        if self._faces is None:
+            # One face object per point where a surface shows, as face readings need; a surface's faces share geometry.
+            geometry, faces = {}, Many()
+            for surface, points in gen("rt.checks").shown_patches(self.solid):
+                shape = geometry.setdefault(surface.key(), self._face(surface.data()))
+                faces.extend(types.SimpleNamespace(geometry=shape,
+                                                   pointOnFace=Point3D(*(c / 10 for c in point.list())))
+                             for point in points)
+            # Every planned surface, also one too small to sample here.
+            faces.extend(types.SimpleNamespace(geometry=self._face(surface), pointOnFace=Point3D(0, 0, 0))
+                         for surface in gen("rt.checks").body_checks(self.solid)[1])
+            for normal, offset in self.rims:
+                # A rule never looks again in a plane it has chamfered, and the stand-in cannot read that face.
+                if chamfered_in(self.solid, normal, offset):
+                    continue
+                flat = [f for f in faces if f.geometry.kind == "plane"
+                        and abs(sum(a * b for a, b in zip((f.geometry.normal.x, f.geometry.normal.y,
+                                                           f.geometry.normal.z), normal))) > 1 - 1e-9
+                        and abs(sum(a * b for a, b in zip((f.geometry.origin.x, f.geometry.origin.y,
+                                                           f.geometry.origin.z), normal)) * 10 - offset) < 1e-6]
+                if flat:
+                    faces[:] = [f for f in faces if f not in flat] + rim_faces(self.solid, normal, offset)
+            self._faces = faces
+        return self._faces
+
+    @property
+    def edges(self):
+        """A circle edge at every corner of every revolved section."""
+        if self._edges is None:
+            parts = gen("rt.checks").leaves(self.solid)
+            self._edges = Many(
+                types.SimpleNamespace(geometry=Cast("circle", center=Point3D(0, 0, t / 10), radius=r / 10))
+                for t, r in sorted({corner for part in parts if isinstance(part, gen("rt.checks").Revolved)
+                                    for edge in part.edges for corner in edge}) if r > 1e-9)
+        return self._edges
+
+    @staticmethod
+    def _face(surface):
+        origin = Point3D(*(c / 10 for c in surface["origin"]))
+        axis = Point3D(*surface["axis"])
+        if surface["kind"] == "plane":
+            return Cast("plane", origin=origin, normal=axis)
+        if surface["kind"] == "torus":
+            return Cast("torus", origin=origin, axis=axis, majorRadius=surface["radius"] / 10,
+                        minorRadius=surface["minor"] / 10)
+        if surface["kind"] == "cylinder":
+            return Cast("cylinder", origin=origin, axis=axis, radius=surface["radius"] / 10)
+        return Cast("cone", origin=origin, axis=axis, radius=0.0, halfAngle=surface["angle"])
+
+    def pointContainment(self, p):
+        inside = self.solid.inside(gen("rt.r3").Vec(p.x * 10, p.y * 10, p.z * 10))
+        return 0 if inside != self.wrong_point else 2
+
+    def getPhysicalProperties(self, accuracy):
+        if self.volume is not None:
+            return types.SimpleNamespace(volume=self.volume)
+        total = 0.0
+        for (t0, r0), (t1, r1) in self.solid.edges:
+            total += math.pi * (r1 - r0) * (t0 * (2 * r0 + r1) + t1 * (r0 + 2 * r1)) / 3
+        return types.SimpleNamespace(volume=abs(total) / 1000)
+
+
+class Component:
+    def __init__(self, log, rims=()):
+        self.log, self.rims = log, rims
+        self.name = ""
+        self.bodies = []
+        self.xYConstructionPlane, self.xZConstructionPlane, self.yZConstructionPlane = (
+            OriginPlane("xy", (0, 0, 1)), OriginPlane("xz", (0, -1, 0)), OriginPlane("yz", (1, 0, 0)))
+        self.xConstructionAxis, self.yConstructionAxis, self.zConstructionAxis = "x", "y", "z"
+        self.sketches = types.SimpleNamespace(add=self.add_sketch)
+        self.constructionPlanes = types.SimpleNamespace(createInput=self.create_plane, add=lambda d: d.plane)
+        self.features = types.SimpleNamespace(
+            revolveFeatures=types.SimpleNamespace(createInput=self.create_revolve, add=self.add_revolve),
+            extrudeFeatures=types.SimpleNamespace(createInput=self.create_extrude, add=self.add_extrude),
+            filletFeatures=types.SimpleNamespace(createInput=self.create_fillet, add=self.add_fillet),
+            loftFeatures=types.SimpleNamespace(createInput=self.create_loft, add=self.add_loft),
+            copyPasteBodies=types.SimpleNamespace(add=lambda source: self.made("copy", Body(source.solid))),
+            moveFeatures=types.SimpleNamespace(createInput2=self.create_move, add=self.add_move),
+            removeFeatures=types.SimpleNamespace(add=self.add_remove),
+            combineFeatures=types.SimpleNamespace(createInput=self.create_combine, add=self.add_combine),
+            mirrorFeatures=types.SimpleNamespace(createInput=self.create_mirror, add=self.add_mirror),
+            chamferFeatures=types.SimpleNamespace(createInput2=self.create_chamfer, add=self.add_chamfer))
+
+    def add_sketch(self, plane):
+        self.log.append("sketch %s" % (plane,))
+        return Sketch(*plane) if isinstance(plane, tuple) else Sketch(plane)
+
+    def create_plane(self):
+        definition = types.SimpleNamespace()
+
+        def by_offset(base, offset):
+            # Back to a distance along this sketch's own third axis.
+            u, v = PLANES[base]
+            third = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            normal = base.geometry.normal
+            sign = sum(a * b for a, b in zip(third, (normal.x, normal.y, normal.z)))
+            definition.plane = (str(base), offset * sign)
+            return True
+
+        definition.setByOffset = by_offset
+        return definition
+
+    def create_fillet(self):
+        definition = types.SimpleNamespace()
+
+        def edge_set(edges, radius, tangent_chain):
+            definition.edge, definition.radius = edges[0], radius
+            return True
+
+        definition.edgeSetInputs = types.SimpleNamespace(addConstantRadiusEdgeSet=edge_set)
+        return definition
+
+    def add_fillet(self, definition):
+        circle = definition.edge.geometry
+        op = {"radius": definition.radius * 10, "shank": circle.radius * 10, "height": circle.center.z * 10}
+        target = next(body for body in self.bodies if definition.edge in body.edges)
+        checks = gen("rt.checks")
+        return self.made("underhead", Body(checks.Union([target.solid, checks.Wedge(op)])))
+
+    def create_mirror(self, entities, plane):
+        return types.SimpleNamespace(body=entities[0], plane=plane)
+
+    def add_mirror(self, definition):
+        assert definition.isCombine is False
+        base, distance = definition.plane if isinstance(definition.plane, tuple) else (definition.plane, 0.0)
+        u, v = PLANES[base]
+        normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        origin = [distance * 10 * c for c in normal]
+        return self.made("mirror", Body(gen("rt.checks").Mirrored(definition.body.solid, origin, normal)))
+
+    def create_chamfer(self):
+        definition = types.SimpleNamespace()
+
+        def edge_set(edges, size, tangent_chain):
+            assert tangent_chain is False
+            definition.edges, definition.size = list(edges), size
+            return True
+
+        definition.chamferEdgeSets = types.SimpleNamespace(addEqualDistanceChamferEdgeSet=edge_set)
+        return definition
+
+    def add_chamfer(self, definition):
+        normal = definition.edges[0].normal
+        pieces = [edge.piece for edge in definition.edges]
+        target = next(body for body in self.bodies
+                      if body._faces is not None and any(definition.edges[0] in loop.edges
+                                                         for face in body._faces if hasattr(face, "loops")
+                                                         for loop in face.loops))
+        offset = sum(a * b for a, b in zip(pieces[0]["a"], normal))
+        solid = gen("rt.checks").Chamfered(target.solid, {"normal": normal, "offset": offset,
+                                                          "size": definition.size * 10, "edges": pieces})
+        return self.made("chamfer", Body(solid))
+
+    def made(self, kind, body):
+        self.log.append("add %s" % kind)
+        body.rims = self.rims
+        self.bodies.append(body)
+        return types.SimpleNamespace(bodies=Many([body]))
+
+    def create_revolve(self, profile, axis, operation):
+        self.log.append("revolve about %s" % axis)
+        definition = types.SimpleNamespace(profile=profile, axis=axis)
+
+        def angle(symmetric, value):
+            definition.angle = value
+            return True
+
+        definition.setAngleExtent = angle
+        return definition
+
+    def add_revolve(self, definition):
+        assert abs(definition.angle - 2 * math.pi) < 1e-12
+        if isinstance(definition.axis, Line):
+            drawing = definition.profile.sketch
+            u, v = PLANES[drawing.plane]
+            third = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            a, b = ([(p.x * s + p.y * t + drawing.height * n) * 10 for s, t, n in zip(u, v, third)]
+                    for p in (definition.axis.startSketchPoint, definition.axis.endSketchPoint))
+            axis = {"origin": a, "dir": [q - p for p, q in zip(a, b)]}
+        else:
+            axis = {"origin": [0.0, 0.0, 0.0], "dir": AXES[definition.axis]}
+        op = dict(operation(definition.profile), axis=axis)
+        return self.made("revolve", Body(gen("rt.checks").Revolved(op)))
+
+    def create_extrude(self, profile, kind):
+        definition = types.SimpleNamespace(profile=profile, operation=kind)
+
+        def one_side(extent, direction):
+            assert direction == "positive"
+            definition.distance = extent
+            return True
+
+        definition.setOneSideExtent = one_side
+        return definition
+
+    def add_extrude(self, definition):
+        op = dict(operation(definition.profile), distance=definition.distance * 10)
+        prism = gen("rt.checks").Prism(op)
+        if definition.operation == "cut":
+            target, = definition.participantBodies
+            return self.made("cutextrude", Body(gen("rt.checks").Cut(target.solid, prism)))
+        return self.made("extrude", Body(prism))
+
+    def create_loft(self, kind):
+        sections = Collection()
+        return types.SimpleNamespace(loftSections=sections)
+
+    def add_loft(self, definition):
+        return self.made("loft", Body(gen("rt.checks").Loft(
+            {"sections": [operation(profile) for profile in definition.loftSections]})))
+
+    def create_move(self, bodies):
+        definition = types.SimpleNamespace(body=bodies[0])
+
+        def free_move(motion):
+            definition.matrix = motion.matrix
+            return True
+
+        definition.defineAsFreeMove = free_move
+        return definition
+
+    def add_move(self, definition):
+        return self.made("transform", Body(gen("rt.checks").Moved(definition.body.solid, definition.matrix)))
+
+    def add_remove(self, body):
+        self.log.append("add remove")
+        return True
+
+    def create_combine(self, target, tools):
+        return types.SimpleNamespace(target=target, tools=tools)
+
+    def add_combine(self, definition):
+        checks, solid = gen("rt.checks"), definition.target.solid
+        if definition.operation == "cut":
+            for tool in definition.tools:
+                solid = checks.Cut(solid, tool.solid)
+            return self.made("cut", Body(solid))
+        if definition.operation == "intersect":
+            tool, = definition.tools
+            return self.made("intersect", Body(checks.Intersection(solid, tool.solid)))
+        return self.made("union", Body(checks.Union([solid] + [tool.solid for tool in definition.tools])))
+
+
+def design(log, plan=None):
+    rims = []
+    if plan:
+        rims = [(r["normal"], r["offset"]) for r in plan["ops"] if r["kind"] == "chamfer"]
+        rims += [(r["normal"], r["offset"]) for r in plan.get("empty", [])]
+    def new_component(transform):
+        log.append("component")
+        return types.SimpleNamespace(component=Component(log, rims))
+
+    return types.SimpleNamespace(designType=1, rootComponent=types.SimpleNamespace(
+        occurrences=types.SimpleNamespace(addNewComponent=new_component)))
+
+
+class Collection(list):
+    def add(self, item):
+        self.append(item)
+        return True
+
+
+class Matrix3D:
+    matrix = None
+
+    def setWithCoordinateSystem(self, origin, x, y, z):
+        self.matrix = {"t": [origin.x * 10, origin.y * 10, origin.z * 10], "x": [x.x, x.y, x.z],
+                       "y": [y.x, y.y, y.z], "z": [z.x, z.y, z.z]}
+        return True
+
+
+def load_build(log):
+    core = types.ModuleType("adsk.core")
+    core.Point3D = Point3D
+    core.Matrix3D = types.SimpleNamespace(create=Matrix3D)
+    core.Vector3D = types.SimpleNamespace(create=Point3D)
+    core.ValueInput = types.SimpleNamespace(createByReal=lambda v: v)
+    core.ObjectCollection = types.SimpleNamespace(create=Collection)
+    core.Plane, core.Cylinder, core.Cone = caster("plane"), caster("cylinder"), caster("cone")
+    core.Torus, core.Circle3D = caster("torus"), caster("circle")
+    core.Line3D, core.Arc3D = caster("line"), caster("arc")
+    fusion = types.ModuleType("adsk.fusion")
+    fusion.DesignTypes = types.SimpleNamespace(ParametricDesignType=1)
+    fusion.FeatureOperations = types.SimpleNamespace(NewBodyFeatureOperation=0, CutFeatureOperation="cut",
+                                                    JoinFeatureOperation="join",
+                                                    IntersectFeatureOperation="intersect")
+    fusion.PointContainment = types.SimpleNamespace(PointInsidePointContainment=0, PointOutsidePointContainment=2)
+    fusion.DistanceExtentDefinition = types.SimpleNamespace(create=lambda value: value)
+    fusion.ExtentDirections = types.SimpleNamespace(PositiveExtentDirection="positive")
+    fusion.CalculationAccuracy = types.SimpleNamespace(VeryHighCalculationAccuracy=3)
+    adsk = types.ModuleType("adsk")
+    adsk.core, adsk.fusion = core, fusion
+    sys.modules.update({"adsk": adsk, "adsk.core": core, "adsk.fusion": fusion})
+    gen()
+    kit = types.ModuleType(NAME + ".lib.addinkit")
+    kit.log = lambda message, *args, **kwargs: log.append("log " + message.split()[0])
+    sys.modules[kit.__name__] = kit
+    sys.modules[NAME + ".lib"].addinkit = kit
+    package(NAME + ".commands", ROOT / "commands")
+    return __import__(NAME + ".commands.build", fromlist=["build"])
+
+
+class FusionGlueTest(unittest.TestCase):
+    def setUp(self):
+        self.log = []
+        self.build = load_build(self.log)
+        self.values = records()[0]["params"]
+        self.plan, self.expected = plan_for(self.values)
+
+    def finished_all(self, plan=None, expected=None):
+        """Builds and returns every finished body, with the volume a stand-in cannot work out filled in."""
+        plan, expected = plan or self.plan, expected or self.expected
+        built = self.build.build(design(self.log, plan), plan)
+        out = [built[entry["body"]] for entry in plan["bodies"]]
+        for body, wanted in zip(out, expected):
+            if not isinstance(body.solid, gen("rt.checks").Revolved) and "volume" in wanted:
+                body.volume = wanted["volume"] / 1000
+        return out
+
+    def finished(self, plan=None, expected=None):
+        return self.finished_all(plan, expected)[0]
+
+    def test_builds_and_passes_its_checks(self):
+        for body, wanted in zip(self.finished_all(), self.expected):
+            self.assertIn("relative=", self.build.check(body, wanted))
+        self.assertEqual([entry[4:] for entry in self.log if entry.startswith("add ")],
+                         [op["kind"] for op in self.plan["ops"]])
+
+    def test_correct_rings_near_the_limits_pass_their_checks(self):
+        if gen("model").COMPONENT != "Bearing":
+            self.skipTest("not a ring")
+        # The stand-in body answers from a point's own radius, so a probe that crossed the axis shows here.
+        for od, width, bore in ((14, 5, 0.02), (14, 5, 0.001), (22, 7, 0.12), (14, 5, 13.96), (22, 7, 8)):
+            with self.subTest(od=od, width=width, bore=bore):
+                plan, expected = gen().plan({"od": od, "width": width, "bore": bore})
+                self.build.check(self.build.build(design(self.log), plan)[plan["bodies"][0]["body"]], expected[0])
+
+    def test_broken_shapes_fail_the_build_check(self):
+        broken = gen("features").broken(self.plan)
+        if not broken:
+            self.skipTest("no broken shapes")
+        for name, wrong in broken.items():
+            with self.subTest(shape=name):
+                # The build itself may already refuse a wrong shape, at its rim edges.
+                # The Fusion half only asks for equal setbacks, so an uneven one is handed to the check as a solid.
+                uneven = any(op.get("depth", op.get("size")) != op.get("size") for op in wrong["ops"])
+                with self.assertRaises(self.build.BuildError):
+                    if uneven:
+                        solids = gen("rt.checks").solids(wrong)
+                        bodies = [Body(solids[entry["body"]]) for entry in wrong["bodies"]]
+                        for body, wanted in zip(bodies, self.expected):
+                            body.volume = wanted.get("volume", 0.0) / 1000
+                    else:
+                        bodies = self.finished_all(wrong)
+                    for body, wanted in zip(bodies, self.expected):
+                        self.build.check(body, wanted)
+                # The hand-written readings must notice a lost step on their own, without the plan's points.
+                if "without its" in name:
+                    for number, wanted in enumerate(self.expected):
+                        if wanted.get("faces"):
+                            with self.assertRaisesRegex(self.build.BuildError, "no face at Y"):
+                                self.build.check_faces(self.finished_all(wrong)[number], wanted["faces"])
+
+    def test_reports_the_step_that_failed(self):
+        def fail():
+            raise self.build.BuildError("failed on purpose")
+
+        with self.assertRaisesRegex(self.build.BuildError, "failed on purpose"):
+            self.build.build(design(self.log), self.plan, fail)
+
+    def test_a_wrong_point_fails_the_check(self):
+        body = self.finished()
+        body.wrong_point = True
+        with self.assertRaisesRegex(self.build.BuildError, "points are wrong"):
+            self.build.check(body, self.expected[0])
+
+    def test_a_missing_face_fails_the_check(self):
+        body = self.finished()
+        gone = self.expected[0]["surfaces"][-1]
+        body.faces[:] = [face for face in body.faces
+                         if not self.build._matches(self.build._surface(face), gone)]
+        with self.assertRaisesRegex(self.build.BuildError, "no face"):
+            self.build.check(body, self.expected[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
