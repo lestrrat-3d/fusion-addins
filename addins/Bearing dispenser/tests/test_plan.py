@@ -113,6 +113,25 @@ class PlanTest(unittest.TestCase):
                             self.assertEqual(made[body["body"]].inside(point(*at)), feature["inside"],
                                              (feature["name"], at))
 
+    def test_a_size_between_two_recorded_ones(self):
+        """No record helps here: the plan has to be made, and hold the named points, from the typed values alone."""
+        sizes = [r["params"] for r in records()]
+        test_entry = gen("model").TEST_ENTRY
+        if test_entry:
+            sizes = [s for s in sizes if s[test_entry]]  # the shorter build
+        if len(sizes) < 2 or any(isinstance(v, str) for v in sizes[0].values()):
+            self.skipTest("no sizes to go between")
+        values = {k: round(0.37 * sizes[0][k] + 0.63 * sizes[1][k], 2) for k in sizes[0]}
+        if "lever_bump" in values:
+            values["lever_bump"] = 1.3
+        self.assertEqual(gen().validate(values), "")
+        plan, expected = gen().plan(values)
+        made, point = gen("rt.checks").solids(plan), gen("rt.r3").Vec
+        for body, wanted in zip(plan["bodies"], expected):
+            for feature in wanted["named"]:
+                for at in feature["points"]:
+                    self.assertEqual(made[body["body"]].inside(point(*at)), feature["inside"], (feature["name"], at))
+
     def test_named_features_match_decad(self):
         """For each named feature, the first clear answer decad gives is the expected one, on its finished body and on
         any part of that body asked about before a join."""

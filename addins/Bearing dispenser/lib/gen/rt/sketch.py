@@ -8,15 +8,18 @@ Rule 1: the sketch is one a recorded build solved, constraint for constraint and
 
 Rule 2: every point can be placed in turn.
 
-- the only constraints are horizontal and vertical distances from the origin;
-- every point has one of each.
+- the only constraints are horizontal and vertical distances from the origin, and each arc's own rule that its ends lie
+  equally far from its centre;
+- every point has one distance of each kind, except one end of each arc. That end has a single distance, and the arc
+  gives its other coordinate once the arc's other points are placed.
 
-Each equation then fixes one new unknown with a factor of 1, so nothing is free, redundant or in conflict.
+Each equation then fixes one new unknown, with a factor of 1 for a distance and at least 0.7 for an arc, so nothing is
+free, redundant or in conflict.
 """
 
 import math
 
-from . import GoError
+from . import GoError, outline
 from .r3 import Frame, Vec
 
 FULLY_CONSTRAINED = "fully constrained"
@@ -26,6 +29,8 @@ RESIDUAL_LIMIT = 1e-10
 CONDITION_LIMIT = 1e-3
 CLOSE_LIMIT = 1e-6
 SAME_LIMIT = 1e-12
+# An arc's rule gives the larger of its end's two offsets from the centre, which is at least 0.707 of the radius.
+ARC_FACTOR = 0.7
 # The data() of every sketch the recorded builds solved, for rule 1. The add-in's entry sets it when it loads.
 RECORDED = []
 
@@ -250,25 +255,77 @@ class Sketch:
                 return "a point is not finite"
         if self.recorded():
             return ""
-        placed = {}
+        given = {}
         for c in self.constraints:
+            if isinstance(c, Relation) and c.kind == "arc":
+                continue
             if not isinstance(c, Distance) or c.start is not self.origin() or c.end is self.origin():
                 return "a distance that does not run from the origin to a point"
             key = (c.kind, c.end.index)
-            if key in placed:
+            if key in given:
                 return "a point with two distances in one direction"
-            placed[key] = c
+            given[key] = c
         for point in self.points[1:]:
-            if ("h", point.index) not in placed or ("v", point.index) not in placed:
+            if ("h", point.index) not in given and ("v", point.index) not in given:
                 return "a point without a horizontal and a vertical distance"
-        residual = math.sqrt(sum(c.residual() ** 2 for c in self.constraints))
+        arcs = [c for c in self.curves if isinstance(c, Arc)]
+        if len(arcs) != sum(1 for c in self.constraints if isinstance(c, Relation)):
+            return "an arc without its own rule"
+        problem, size, inverse = self._place(given, arcs)
+        if problem:
+            return problem
+        residual = math.sqrt(sum(c.residual() ** 2 for c in given.values()) + sum(_uneven(a) ** 2 for a in arcs))
         if not residual <= RESIDUAL_LIMIT:
             return "a distance does not match its point (residual %g)" % residual
-        # The equations are a permutation of the unknowns, so their size and their inverse's are both sqrt(n).
-        unknowns = len(self.constraints)
-        if unknowns and 1.0 / unknowns < CONDITION_LIMIT:
+        if size and 1.0 / math.sqrt(size * inverse) < CONDITION_LIMIT:
             return "too close to losing a constraint"
         return self.shape_problem()
+
+    def _place(self, given, arcs):
+        """Places every point in turn: (why it cannot, sum of squares of the equations, and of their inverse)."""
+        # What each placed coordinate takes from each equation, as {equation: factor}.
+        placed = {key: {key: 1.0} for key in given}
+        placed[("h", 0)] = placed[("v", 0)] = {}
+        size, waiting = float(len(given)), list(arcs)
+
+        def missing(point):
+            return [kind for kind in "hv" if (kind, point.index) not in placed]
+
+        while waiting:
+            later = []
+            for arc in waiting:
+                free = [(end, kind) for end in (arc.start, arc.end) for kind in missing(end)]
+                if not free:
+                    return "an arc whose points all have both distances", 0.0, 0.0
+                if len(free) > 1 or missing(arc.center):
+                    later.append(arc)
+                    continue
+                (end, kind), other = free[0], arc.end if free[0][0] is arc.start else arc.start
+                radius = math.hypot(other.x - arc.center.x, other.y - arc.center.y)
+                if not radius > CLOSE_LIMIT:
+                    return "an arc without a radius", 0.0, 0.0
+                # The far end moves the radius by the first pair, the placed end by the second.
+                far = {"h": (end.x - arc.center.x) / radius, "v": (end.y - arc.center.y) / radius}
+                near = {"h": (other.x - arc.center.x) / radius, "v": (other.y - arc.center.y) / radius}
+                if not abs(far[kind]) >= ARC_FACTOR:
+                    return "an arc's end held in the wrong direction", 0.0, 0.0
+                fixed = "v" if kind == "h" else "h"
+                taken = {("arc", arc.index): -1.0 / far[kind]}
+                for factor, key in ((near["h"], ("h", other.index)), (near["v"], ("v", other.index)),
+                                    (far["h"] - near["h"], ("h", arc.center.index)),
+                                    (far["v"] - near["v"], ("v", arc.center.index)),
+                                    (-far[fixed], (fixed, end.index))):
+                    for equation, share in placed[key].items():
+                        taken[equation] = taken.get(equation, 0.0) + factor * share / far[kind]
+                placed[(kind, end.index)] = taken
+                size += 2.0 + (far["h"] - near["h"]) ** 2 + (far["v"] - near["v"]) ** 2
+            if len(later) == len(waiting):
+                return "arcs without a horizontal and a vertical distance to start from", 0.0, 0.0
+            waiting = later
+        for point in self.points:
+            if missing(point):
+                return "a point without a horizontal and a vertical distance", 0.0, 0.0
+        return "", size, sum(share ** 2 for taken in placed.values() for share in taken.values())
 
     def shape_problem(self):
         """Refuses points or curves that almost coincide, and curves that cross."""
@@ -278,15 +335,7 @@ class Sketch:
                     return "two points closer than %g mm" % CLOSE_LIMIT
         if any(isinstance(c, Circle) for c in self.curves):
             return "a circle in a sketch that changes with size"
-        for i, a in enumerate(self.curves):
-            for b in self.curves[i + 1:]:
-                if {a.start.index, a.end.index} & {b.start.index, b.end.index}:
-                    continue
-                if _crosses(a, b):
-                    return "curves cross"
-                if _gap(a, b) < CLOSE_LIMIT:
-                    return "separate curves closer than %g mm" % CLOSE_LIMIT
-        return ""
+        return outline.problem(self.curves, CLOSE_LIMIT)
 
     def _uses(self, point):
         return any(isinstance(c, (Line, Arc)) and (point is c.start or point is c.end) for c in self.curves)
@@ -303,11 +352,11 @@ class Sketch:
 
     def profiles(self):
         """The closed regions of the line graph, each with its outer loop and holes as curve numbers. With an arc in
-        it, the regions are the ones Go found in the same recorded sketch."""
+        it, the regions are the ones Go found in the same recorded sketch, or the one region of a single outline."""
         if any(isinstance(c, Arc) for c in self.curves):
             known = self._match()
             if known is None:
-                raise GoError("unsupported sketch at this size: arcs outside a recorded sketch")
+                return [self._outline()]
             return [Profile(list(outer), [list(h) for h in holes], 0.0) for outer, holes in known["regions"]]
         leaving = {}
         bounding = [c for c in self.curves if isinstance(c, Line) and not c.construction]
@@ -353,6 +402,29 @@ class Sketch:
             regions.append(Profile([circle.index], [], area))
         return regions
 
+    def _outline(self):
+        """The region inside all lines and arcs, which must follow each other round one loop. solve() has refused
+        curves that meet anywhere but at their shared ends."""
+        curves = [c for c in self.curves if not c.construction]
+        joined = {}
+        for c in curves:
+            for a, b in ((c.start, c.end), (c.end, c.start)):
+                joined.setdefault(a.index, []).append((c, b))
+        if any(isinstance(c, Circle) for c in curves) or any(len(out) != 2 for out in joined.values()):
+            raise GoError("unsupported sketch at this size: arcs outside a single outline")
+        first = curves[0]
+        order, area, at, through = [], 0.0, first.start, first
+        while not order or through is not first:
+            order.append(through.index)
+            after = through.end if at is through.start else through.start
+            area += (at.x * after.y - after.x * at.y) / 2
+            if isinstance(through, Arc):
+                area += outline.Bow(through).bulge() * (1 if at is through.start else -1)
+            at, through = after, next(c for c, _ in joined[after.index] if c is not through)
+        if len(order) != len(curves):
+            raise GoError("unsupported sketch at this size: arcs outside a single outline")
+        return Profile(order, [], abs(area))
+
     def data(self, frame=None):
         """The sketch as plain numbers, in the shape the records use."""
         return dict(self._core(), regions=sorted(region_key(r.outer, r.holes) for r in self.profiles()))
@@ -379,10 +451,19 @@ def _joins(rows):
     return [list(row[:-1]) if row[0] in SIZED else list(row) for row in rows]
 
 
+def _joins_at_any_size(data):
+    """The joins of the constraints. An arc's end that has one distance from the origin may have either: the gallery
+    takes the one across the arc, and at 45 degrees rounding decides which that is. _place refuses a wrong one."""
+    joins = _joins(data["constraints"])
+    ends = {end for curve in data["curves"] if curve[0] == "arc" for end in curve[2:4]}
+    held = [row[2] if row[0] in ("h", "v") and row[1] == 0 else None for row in joins]
+    return [["h or v", 0, end] if end in ends and held.count(end) == 1 else row for row, end in zip(joins, held)]
+
+
 def structure(data):
     """What must not change with size: how points, constraints, curves and regions are joined."""
     return (len(data["points"]),
-            _joins(data["constraints"]),
+            _joins_at_any_size(data),
             _joins(data["curves"]),
             sorted(region_key(outer, holes) for outer, holes in data["regions"]))
 
@@ -409,22 +490,7 @@ def _contains(shape, point):
     return inside
 
 
-def _side(a, b, p):
-    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
-
-
-def _crosses(a, b):
-    return (_side(a.start, a.end, b.start) * _side(a.start, a.end, b.end) < 0
-            and _side(b.start, b.end, a.start) * _side(b.start, b.end, a.end) < 0)
-
-
-def _distance(p, line):
-    a, b = line.start, line.end
-    dx, dy = b.x - a.x, b.y - a.y
-    length = dx * dx + dy * dy
-    t = 0.0 if length == 0 else max(0.0, min(1.0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length))
-    return math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
-
-
-def _gap(a, b):
-    return min(_distance(a.start, b), _distance(a.end, b), _distance(b.start, a), _distance(b.end, a))
+def _uneven(arc):
+    """How much farther an arc's start lies from its centre than its end."""
+    return (math.hypot(arc.start.x - arc.center.x, arc.start.y - arc.center.y)
+            - math.hypot(arc.end.x - arc.center.x, arc.end.y - arc.center.y))
