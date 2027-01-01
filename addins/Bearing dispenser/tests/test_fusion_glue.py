@@ -9,6 +9,7 @@ import math
 import sys
 import types
 import unittest
+import unittest.mock
 
 from load import NAME, gen, package, records, ROOT, plan_for
 
@@ -329,9 +330,12 @@ class Sketch:
             profileLoops=Many([made(outer, True)] + [made([h], False) for h in holes])) for outer, holes in regions)
 
 
-def operation(profile):
-    """The plan operation that the drawn profile amounts to, in mm, as far as its sketch goes."""
+def operation(chosen):
+    """The plan operation a drawn profile, or a collection of them, amounts to, in mm, as far as its sketch goes."""
     points, curves, numbers = [], [], {}
+    profiles = chosen if isinstance(chosen, Collection) else [chosen]
+    profile = profiles[0]
+    assert all(p.sketch is profile.sketch for p in profiles), "profiles of several sketches"
     u, v = PLANES[profile.sketch.plane]
     third = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
 
@@ -353,10 +357,10 @@ def operation(profile):
             curves.append(["line", point(c.startSketchPoint), point(c.endSketchPoint), False])
         return len(curves) - 1
 
-    region = [[add(c) for c in profile.outer], [[add(c)] for c in profile.holes]]
+    regions = [[[add(c) for c in p.outer], [[add(c)] for c in p.holes]] for p in profiles]
     origin = [profile.sketch.height * 10 * c for c in third]
     return {"frame": {"origin": origin, "u": list(u), "v": list(v)},
-            "sketch": {"points": points, "curves": curves}, "region": region}
+            "sketch": {"points": points, "curves": curves}, "regions": regions}
 
 
 def quad(surface, point):
@@ -416,22 +420,35 @@ def chamfered_in(solid, normal, offset):
     return any(chamfered_in(part, normal, offset) for part in parts + list(getattr(solid, "parts", [])))
 
 
-def corners(solid):
-    """The corners of the prisms in a solid, in mm."""
-    checks, out = gen("rt.checks"), []
+def placed(solid, kind):
+    """(a part of that kind, where its own points end up) for each such part of a solid."""
+    checks = gen("rt.checks")
     for leaf in checks.leaves(solid):
         moves = []
         while isinstance(leaf, checks._MovedLeaf):
             moves.append(leaf.motion)
             leaf = leaf.leaf
-        if isinstance(leaf, checks.Prism):
-            for (x, y), _ in leaf.lines:
-                for h in (0.0, leaf.length):
-                    p = leaf.point(x, y, h)
-                    for motion in reversed(moves):
-                        p = motion.apply(p)
-                    out.append(p.list())
-    return out
+
+        def place(p, moves=moves):
+            for motion in reversed(moves):
+                p = motion.apply(p)
+            return p
+
+        if isinstance(leaf, kind):
+            yield leaf, place
+
+
+def corners(solid):
+    """The corners of the prisms in a solid, in mm."""
+    return [place(prism.point(x, y, h)).list() for prism, place in placed(solid, gen("rt.checks").Prism)
+            for (x, y), _ in prism.lines for h in (prism.low, prism.high)]
+
+
+def circles(solid):
+    """(centre, radius) in mm at every corner of every revolved section in a solid."""
+    return {(tuple(round(c, 9) + 0.0 for c in place(part.base.add(part.axis.scale(t))).list()), r)
+            for part, place in placed(solid, gen("rt.checks").Revolved)
+            for edge in part.edges for t, r in edge if r > 1e-9}
 
 
 class Body:
@@ -482,11 +499,9 @@ class Body:
     def edges(self):
         """A circle edge at every corner of every revolved section."""
         if self._edges is None:
-            parts = gen("rt.checks").leaves(self.solid)
             self._edges = Many(
-                types.SimpleNamespace(geometry=Cast("circle", center=Point3D(0, 0, t / 10), radius=r / 10))
-                for t, r in sorted({corner for part in parts if isinstance(part, gen("rt.checks").Revolved)
-                                    for edge in part.edges for corner in edge}) if r > 1e-9)
+                types.SimpleNamespace(geometry=Cast("circle", center=Point3D(*(c / 10 for c in centre)), radius=r / 10))
+                for centre, r in sorted(circles(self.solid)))
         return self._edges
 
     @property
@@ -539,7 +554,7 @@ class Component:
             OriginPlane("xy", (0, 0, 1)), OriginPlane("xz", (0, -1, 0)), OriginPlane("yz", (1, 0, 0)))
         self.xConstructionAxis, self.yConstructionAxis, self.zConstructionAxis = "x", "y", "z"
         self.sketches = types.SimpleNamespace(add=self.add_sketch)
-        self.constructionPlanes = types.SimpleNamespace(createInput=self.create_plane, add=lambda d: d.plane)
+        self.constructionPlanes = types.SimpleNamespace(createInput=self.create_plane, add=self.add_plane)
         self.features = types.SimpleNamespace(
             revolveFeatures=types.SimpleNamespace(createInput=self.create_revolve, add=self.add_revolve),
             extrudeFeatures=types.SimpleNamespace(createInput=self.create_extrude, add=self.add_extrude),
@@ -555,6 +570,10 @@ class Component:
     def add_sketch(self, plane):
         self.log.append("sketch %s" % (plane,))
         return Sketch(*plane) if isinstance(plane, tuple) else Sketch(plane)
+
+    def add_plane(self, definition):
+        self.log.append("plane %s %s %.9f" % ((self.name,) + definition.plane))
+        return definition.plane
 
     def create_plane(self):
         definition = types.SimpleNamespace()
@@ -632,9 +651,9 @@ class Component:
         self.bodies.append(body)
         return types.SimpleNamespace(bodies=Many([body]), errorOrWarningMessage="")
 
-    def create_revolve(self, profile, axis, operation):
+    def create_revolve(self, profile, axis, kind):
         self.log.append("revolve about %s" % axis)
-        definition = types.SimpleNamespace(profile=profile, axis=axis)
+        definition = types.SimpleNamespace(profile=profile, axis=axis, operation=kind)
 
         def angle(symmetric, value):
             definition.angle = value
@@ -646,7 +665,8 @@ class Component:
     def add_revolve(self, definition):
         assert abs(definition.angle - 2 * math.pi) < 1e-12
         if isinstance(definition.axis, Line):
-            drawing = definition.profile.sketch
+            chosen = definition.profile
+            drawing = (chosen[0] if isinstance(chosen, Collection) else chosen).sketch
             u, v = PLANES[drawing.plane]
             third = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
             a, b = ([(p.x * s + p.y * t + drawing.height * n) * 10 for s, t, n in zip(u, v, third)]
@@ -655,21 +675,28 @@ class Component:
         else:
             axis = {"origin": [0.0, 0.0, 0.0], "dir": AXES[definition.axis]}
         op = dict(operation(definition.profile), axis=axis)
-        return self.made("revolve", Body(gen("rt.checks").Revolved(op)))
+        turned = gen("rt.checks").Revolved(op)
+        if definition.operation == "cut":
+            target, = definition.participantBodies
+            return self.made("cutrevolve", Body(gen("rt.checks").Cut(target.solid, turned)))
+        return self.made("revolve", Body(turned))
 
     def create_extrude(self, profile, kind):
         definition = types.SimpleNamespace(profile=profile, operation=kind)
 
         def one_side(extent, direction):
-            assert direction == "positive"
-            definition.distance = extent
+            definition.up, definition.down = {"positive": (extent, 0.0), "negative": (0.0, extent)}[direction]
             return True
 
-        definition.setOneSideExtent = one_side
+        def two_sides(one, two):
+            definition.up, definition.down = one, two
+            return True
+
+        definition.setOneSideExtent, definition.setTwoSidesExtent = one_side, two_sides
         return definition
 
     def add_extrude(self, definition):
-        op = dict(operation(definition.profile), distance=definition.distance * 10)
+        op = dict(operation(definition.profile), up=definition.up * 10, down=definition.down * 10)
         prism = gen("rt.checks").Prism(op)
         if definition.operation == "cut":
             target, = definition.participantBodies
@@ -770,7 +797,8 @@ def load_build(log):
         VerticalDimensionOrientation="vertical")
     fusion.PointContainment = types.SimpleNamespace(PointInsidePointContainment=0, PointOutsidePointContainment=2)
     fusion.DistanceExtentDefinition = types.SimpleNamespace(create=lambda value: value)
-    fusion.ExtentDirections = types.SimpleNamespace(PositiveExtentDirection="positive")
+    fusion.ExtentDirections = types.SimpleNamespace(PositiveExtentDirection="positive",
+                                                     NegativeExtentDirection="negative")
     fusion.CalculationAccuracy = types.SimpleNamespace(VeryHighCalculationAccuracy=3)
     core.LogLevels = types.SimpleNamespace(ErrorLogLevel=2)
     core.MessageBoxButtonTypes = types.SimpleNamespace(OKButtonType=0)
@@ -816,7 +844,54 @@ class FusionGlueTest(unittest.TestCase):
         for body, wanted in zip(self.finished_all(), self.expected):
             self.assertIn("relative=", self.build.check(body, wanted))
         self.assertEqual([entry[4:] for entry in self.log if entry.startswith("add ")],
-                         [op["kind"] for op in self.plan["ops"] if op.get("matrix") != UNMOVED])
+                         [kind for op in self.plan["ops"] for kind in self.features_of(op)])
+
+    @staticmethod
+    def features_of(op):
+        """A placed copy is a copy and a move; a move that moves nothing is no feature."""
+        if op["kind"] == "copy":
+            return ["copy"] + (["transform"] if op.get("matrix", UNMOVED) != UNMOVED else [])
+        return [] if op.get("matrix") == UNMOVED else [op["kind"]]
+
+    def test_a_shared_sketch_is_drawn_once_in_each_component(self):
+        owner, wanted = self.build.owners(self.plan), 0
+        seen = {}
+        for op in self.plan["ops"]:
+            for one in op.get("sections") or ([op] if "sketch" in op else []):
+                key = (owner[op["output"]], one["drawing"])
+                content = (one["frame"], one["sketch"])
+                wanted += seen.get(key) != content
+                seen[key] = content
+        self.finished_all()
+        self.assertEqual(sum(entry.startswith("sketch ") for entry in self.log), wanted)
+
+    def test_a_sketch_changed_between_two_steps_is_drawn_again(self):
+        """Two steps with one sketch number. The second is the first again, or differs in one thing."""
+        def step(width=3.0, held=None, height=0.0):
+            points = [[0.0, 0.0], [1.0, 1.0], [width, 1.0], [width, 2.0], [1.0, 2.0]]
+            at = [[kind, 0, i, points[i][k]] for i in range(1, 5) for k, kind in enumerate("hv")]
+            return {"kind": "extrude", "drawing": 1, "up": 2.0, "down": 0.0, "regions": [[[0, 1, 2, 3], []]],
+                    "frame": {"origin": [0.0, 0.0, height], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
+                    "sketch": {"points": points, "constraints": held or at, "regions": [[[0, 1, 2, 3], []]],
+                               "curves": [["line", i, i % 4 + 1, False] for i in range(1, 5)]}}
+
+        sides = [["vertical", 1], ["vertical", 3], ["horizontal", 0], ["horizontal", 2]]
+        ends = [["h", 0, 1, 1.0], ["v", 0, 1, 1.0], ["h", 0, 3, 3.0], ["v", 0, 3, 2.0]]
+        for name, second, drawn, far in (("the same", step(), 1, (3.0, 2.0)), ("wider", step(4.0), 2, (4.0, 2.0)),
+                                         ("other constraints", step(held=sides + ends), 2, (3.0, 2.0)),
+                                         ("higher", step(height=5.0), 2, (3.0, 7.0))):
+            with self.subTest(name):
+                component, report = Component([]), sys.modules[NAME + ".commands.constrain"].Report()
+                self.build.extrude(component, step(), report)
+                body = self.build.extrude(component, second, report)
+                high = body.solid.box[1]
+                self.assertEqual((round(high.x, 9), round(high.z, 9)), far)
+                self.assertEqual((report.sketches, report.full, report.problems), (drawn, drawn, []))
+
+    def test_no_component_holds_one_construction_plane_twice(self):
+        self.finished_all()
+        planes = [entry for entry in self.log if entry.startswith("plane ")]
+        self.assertEqual(len(planes), len(set(planes)))
 
     def test_correct_rings_near_the_limits_pass_their_checks(self):
         if gen("model").COMPONENT != "Bearing":
@@ -886,11 +961,18 @@ class FusionGlueTest(unittest.TestCase):
             with self.subTest(lists=lists):
                 Component.mirror_lists = lists
                 self.addCleanup(setattr, Component, "mirror_lists", "both")
-                built = self.build.build(design(self.log, self.plan), self.plan)
-                for op in self.plan["ops"]:
-                    if op["kind"] == "mirror":
-                        self.assertIsInstance(built[op["output"]].solid, gen("rt.checks").Mirrored)
-                        self.assertNotIsInstance(built[op["inputs"][0]].solid, gen("rt.checks").Mirrored)
+                made, mirror = [], self.build.mirror
+
+                def watched(component, source, frame, report):
+                    """A later step may use the copy up, so each is looked at when it is made."""
+                    made.append((source.solid, mirror(component, source, frame, report)))
+                    self.assertIsInstance(made[-1][1].solid, gen("rt.checks").Mirrored)
+                    self.assertIs(made[-1][1].solid.solid, made[-1][0])
+                    return made[-1][1]
+
+                with unittest.mock.patch.object(self.build, "mirror", watched):
+                    self.build.build(design(self.log, self.plan), self.plan)
+                self.assertEqual(len(made), sum(op["kind"] == "mirror" for op in self.plan["ops"]))
 
     def test_an_unclear_point_needs_a_clear_one_on_the_same_side(self):
         body, probes = self.finished(), self.expected[0]["probes"]
@@ -1006,8 +1088,8 @@ class RoundFaceTest(unittest.TestCase):
 
         def prism(low, high, points, curves, region):
             return checks.Prism({"frame": {"origin": [0, 0, low], "u": [1, 0, 0], "v": [0, 1, 0]},
-                                 "distance": high - low, "sketch": {"points": points, "curves": curves},
-                                 "region": [region, []]})
+                                 "up": high - low, "down": 0.0, "sketch": {"points": points, "curves": curves},
+                                 "regions": [[region, []]]})
 
         def box(low, high, half):
             corners = [[-half, -half], [half, -half], [half, half], [-half, half]]

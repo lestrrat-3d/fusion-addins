@@ -3,6 +3,7 @@
 
 import math
 import traceback
+from copy import deepcopy
 
 import adsk.core
 import adsk.fusion
@@ -44,8 +45,9 @@ def point3d(v):
     return adsk.core.Point3D.create(v.x / 10, v.y / 10, v.z / 10)
 
 
-def origin_plane(component, frame):
-    """The origin plane the sketch frame lies in, or a construction plane parallel to one."""
+def origin_plane(component, frame, report):
+    """The origin plane the sketch frame lies in, or a construction plane parallel to one. Steps of one component on the
+    same plane share it."""
     origin = Vec(*frame["origin"])
     normal = Vec(*frame["u"]).cross(Vec(*frame["v"]))
     for axis, plane in (((0.0, 0.0, 1.0), component.xYConstructionPlane),
@@ -55,12 +57,16 @@ def origin_plane(component, frame):
             continue
         if abs(origin.dot(Vec(*axis))) <= 1e-9:
             return plane
+        key = (component.name, axis, round(origin.dot(Vec(*axis)), 9))
+        if key in report.planes:
+            return report.planes[key]
         # An offset goes along the plane's own normal, which Fusion chooses.
         offset = origin.dot(_vec(plane.geometry.normal))
         planes = component.constructionPlanes
         definition = require(planes.createInput(), "define a plane")
         require(definition.setByOffset(plane, adsk.core.ValueInput.createByReal(offset / 10)), "offset the plane")
-        return require(planes.add(definition), "add the plane")
+        report.planes[key] = require(planes.add(definition), "add the plane")
+        return report.planes[key]
     raise BuildError("the sketch plane is not parallel to an origin plane")
 
 
@@ -130,7 +136,7 @@ def draw(component, op, report):
     """Draws the plan's sketch, constrains it, and returns the Fusion sketch and its curves by plan number. A revolve
     about no origin axis also gets its axis, as the curve "axis"."""
     frame = {k: Vec(*v) for k, v in op["frame"].items()}
-    drawing = require(component.sketches.add(origin_plane(component, op["frame"])), "create sketch")
+    drawing = require(component.sketches.add(origin_plane(component, op["frame"], report)), "create sketch")
 
     def place_at(x, y):
         world = frame["origin"].add(frame["u"].scale(x)).add(frame["v"].scale(y))
@@ -146,6 +152,31 @@ def draw(component, op, report):
     constrain.timed(report, pen.constrain)
     report.add(pen)
     return drawing, pen.curves
+
+
+def drawn(component, op, report):
+    """The plan's sketch as draw gives it. A sketch that several extrudes of one component share is drawn once.
+
+    The model may change a sketch between two steps, so the one drawn is used again only when its plane, points, curves
+    and constraints are all the same. Otherwise the step gets a sketch of its own, which draw also checks."""
+    if "axis" in op:
+        return draw(component, op, report)
+    key, content = (component.name, op["drawing"]), (op["frame"], op["sketch"])
+    if key not in report.drawn or report.drawn[key][0] != content:
+        # A copy, so that a later change of the plan's own lists cannot make two sketches look the same.
+        report.drawn[key] = deepcopy(content), draw(component, op, report)
+    return report.drawn[key][1]
+
+
+def find_profiles(drawing, curves, regions):
+    """One planned region's profile, or a collection of several."""
+    found = [find_profile(drawing, curves, region) for region in regions]
+    if len(found) == 1:
+        return found[0]
+    together = adsk.core.ObjectCollection.create()
+    for profile in found:
+        require(together.add(profile), "collect a profile")
+    return together
 
 
 def find_profile(drawing, curves, region):
@@ -174,14 +205,15 @@ def find_profile(drawing, curves, region):
     return found[0]
 
 
-def revolve(component, op, report):
-    drawing, curves = draw(component, op, report)
+def revolve(component, op, report, target=None):
+    """Revolves a new body, or with a target, cuts the revolution from it."""
+    drawing, curves = drawn(component, op, report)
     axis = origin_axis(component, op["axis"]) or curves["axis"]
-    profile = find_profile(drawing, curves, op["region"])
     features = component.features.revolveFeatures
-    definition = require(features.createInput(profile, axis,
-                                              adsk.fusion.FeatureOperations.NewBodyFeatureOperation),
+    definition = require(features.createInput(find_profiles(drawing, curves, op["regions"]), axis, _operation(target)),
                          "define revolve")
+    if target:
+        definition.participantBodies = [target]
     require(definition.setAngleExtent(False, adsk.core.ValueInput.createByReal(2 * math.pi)), "set the angle")
     feature = require(features.add(definition), "revolve")
     body = only_body(feature, "revolved")
@@ -189,19 +221,41 @@ def revolve(component, op, report):
     return body
 
 
+def _operation(target):
+    return (adsk.fusion.FeatureOperations.CutFeatureOperation if target
+            else adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
+
+
+def _reach(drawing, op):
+    """How far the extrude goes along the Fusion sketch's normal and against it, in mm. That normal can be the opposite
+    of the plan's: Fusion chooses which way a sketch's axes run."""
+    frame = {k: Vec(*v) for k, v in op["frame"].items()}
+    above = frame["origin"].add(frame["u"].cross(frame["v"]).unit())
+    up = require(drawing.modelToSketchSpace(point3d(above)), "find the sketch's normal").z > 0
+    return (op["up"], op["down"]) if up else (op["down"], op["up"])
+
+
+def _set_extent(definition, along, against):
+    def side(distance):
+        return adsk.fusion.DistanceExtentDefinition.create(adsk.core.ValueInput.createByReal(distance / 10))
+
+    if along and against:
+        require(definition.setTwoSidesExtent(side(along), side(against)), "set the distances")
+        return
+    directions = adsk.fusion.ExtentDirections
+    require(definition.setOneSideExtent(side(along or against), directions.PositiveExtentDirection if along
+                                        else directions.NegativeExtentDirection), "set the distance")
+
+
 def extrude(component, op, report, target=None):
     """Extrudes a new body, or with a target, cuts the extrusion from it."""
-    drawing, curves = draw(component, op, report)
-    profile = find_profile(drawing, curves, op["region"])
+    drawing, curves = drawn(component, op, report)
     features = component.features.extrudeFeatures
-    operation = (adsk.fusion.FeatureOperations.CutFeatureOperation if target
-                 else adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
-    definition = require(features.createInput(profile, operation), "define extrude")
+    definition = require(features.createInput(find_profiles(drawing, curves, op["regions"]), _operation(target)),
+                         "define extrude")
     if target:
         definition.participantBodies = [target]
-    distance = adsk.fusion.DistanceExtentDefinition.create(adsk.core.ValueInput.createByReal(op["distance"] / 10))
-    require(definition.setOneSideExtent(distance, adsk.fusion.ExtentDirections.PositiveExtentDirection),
-            "set the distance")
+    _set_extent(definition, *_reach(drawing, op))
     feature = require(features.add(definition), "extrude")
     body = only_body(feature, "extruded")
     drawing.isLightBulbOn = False
@@ -228,7 +282,7 @@ def loft(component, op, report):
     drawings = []
     for section in op["sections"]:
         drawing, curves = draw(component, section, report)
-        require(definition.loftSections.add(find_profile(drawing, curves, section["region"])), "add a loft section")
+        require(definition.loftSections.add(find_profiles(drawing, curves, section["regions"])), "add a loft section")
         drawings.append(drawing)
     feature = require(features.add(definition), "loft")
     body = only_body(feature, "lofted")
@@ -266,31 +320,43 @@ def _corners(body):
     return [_vec(vertex.geometry, 10) for vertex in items(body.vertices) if vertex.edges.count >= 3]
 
 
-def _same_corners(found, wanted):
-    return len(found) == len(wanted) and all(
-        any(p.sub(q).length() <= EDGE_LIMIT for q in wanted) for p in found) and all(
-        any(p.sub(q).length() <= EDGE_LIMIT for q in found) for p in wanted)
+def _marks(body):
+    """What tells a body from others in its place, as (point, radius) pairs: its corners, or for a body of revolution,
+    which has none, the centres and radii of its round edges."""
+    corners = _corners(body)
+    if corners:
+        return [(p, 0.0) for p in corners]
+    circles = [_round(edge.geometry) for edge in items(body.edges)]
+    return [(_vec(c.center, 10), c.radius * 10) for c in circles if c]
 
 
-def mirror(component, source, frame):
+def _same_marks(found, wanted):
+    def among(mark, others):
+        return any(mark[0].sub(p).length() <= EDGE_LIMIT and abs(mark[1] - r) <= EDGE_LIMIT for p, r in others)
+
+    return (len(found) == len(wanted) and all(among(mark, wanted) for mark in found)
+            and all(among(mark, found) for mark in wanted))
+
+
+def mirror(component, source, frame, report):
     """A second body, the source reflected through the frame's plane.
 
     The feature's own body list is not used to find it: a run showed that it does not hold exactly the new body. The new
-    body is the one in the component whose corners are the source's, reflected.
+    body is the one in the component whose corners, or round edges, are the source's, reflected.
     """
     normal, origin = Vec(*frame["u"]).cross(Vec(*frame["v"])).unit(), Vec(*frame["origin"])
-    corners = require(_corners(source), "read the corners of the body to mirror")
-    wanted = [p.sub(normal.scale(2 * p.sub(origin).dot(normal))) for p in corners]
-    if _same_corners(corners, wanted):
+    marks = require(_marks(source), "read the corners and round edges of the body to mirror")
+    wanted = [(p.sub(normal.scale(2 * p.sub(origin).dot(normal))), radius) for p, radius in marks]
+    if _same_marks(marks, wanted):
         raise BuildError("the body is its own mirror image, so the new one cannot be told from it")
     entities = adsk.core.ObjectCollection.create()
     require(entities.add(source), "collect the body")
     features = component.features.mirrorFeatures
-    definition = require(features.createInput(entities, origin_plane(component, frame)), "define mirror")
+    definition = require(features.createInput(entities, origin_plane(component, frame, report)), "define mirror")
     definition.isCombine = False
     feature = require(features.add(definition), "mirror")
     bodies = items(component.bRepBodies)
-    found = [body for body in bodies if _same_corners(_corners(body), wanted)]
+    found = [body for body in bodies if _same_marks(_marks(body), wanted)]
     if len(found) != 1:
         raise BuildError("find the mirrored body failed: %d of the component's %d bodies fit, and Fusion lists %d for "
                          "the mirror. %s" % (len(found), len(bodies), feature.bodies.count,
@@ -499,6 +565,8 @@ def _step(design, components, bodies, name, op, report):
         body = extrude(components[name], op, report)
     elif op["kind"] == "cutextrude":
         body = extrude(components[name], op, report, bodies.pop(op["inputs"][0]))
+    elif op["kind"] == "cutrevolve":
+        body = revolve(components[name], op, report, bodies.pop(op["inputs"][0]))
     elif op["kind"] == "underhead":
         body = underhead(components[name], bodies.pop(op["inputs"][0]), op)
     elif op["kind"] in ("cut", "union", "intersect"):
@@ -507,8 +575,10 @@ def _step(design, components, bodies, name, op, report):
         body = loft(components[name], op, report)
     elif op["kind"] == "copy":
         body = copy(components[name], bodies[op["inputs"][0]])
+        if "matrix" in op:
+            body = move(components[name], body, op["matrix"])
     elif op["kind"] == "mirror":
-        body = mirror(components[name], bodies[op["inputs"][0]], op["frame"])
+        body = mirror(components[name], bodies[op["inputs"][0]], op["frame"], report)
     elif op["kind"] == "chamfer":
         body = chamfer(components[name], bodies.pop(op["inputs"][0]), op)
     elif op["kind"] == "transform":

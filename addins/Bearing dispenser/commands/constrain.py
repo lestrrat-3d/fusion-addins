@@ -27,6 +27,11 @@ class Report:
         self.sketches = self.full = 0
         self.seconds = 0.0
         self.problems = []
+        # The sketches later features may use again, each with the plan's numbers it was drawn from, by component name and
+        # the plan's number.
+        self.drawn = {}
+        # The construction planes, by component name, axis and distance from the origin.
+        self.planes = {}
 
     def add(self, pen):
         drawing = pen.drawing

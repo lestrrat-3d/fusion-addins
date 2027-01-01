@@ -8,13 +8,13 @@ Rule 1: the sketch is one a recorded build solved, constraint for constraint and
 
 Rule 2: every point can be placed in turn.
 
-- the only constraints are horizontal and vertical distances from the origin, and each arc's own rule that its ends lie
-  equally far from its centre;
+- the only constraints are horizontal and vertical distances from the origin, one radius for each circle, and each arc's
+  own rule that its ends lie equally far from its centre;
 - every point has one distance of each kind, except one end of each arc. That end has a single distance, and the arc
   gives its other coordinate once the arc's other points are placed.
 
-Each equation then fixes one new unknown, with a factor of 1 for a distance and at least 0.7 for an arc, so nothing is
-free, redundant or in conflict.
+Each equation then fixes one new unknown, with a factor of 1 for a distance or a radius and at least 0.7 for an arc, so
+nothing is free, redundant or in conflict.
 """
 
 import math
@@ -174,6 +174,8 @@ def new_world():
 class Profile:
     def __init__(self, outer, holes, area, valid=True):
         self.outer, self.holes, self.area, self.valid = outer, holes, area, valid
+        # The curves of the outer loop. Sketch.profiles fills it in.
+        self.entities = []
 
 
 class VerificationReport:
@@ -255,9 +257,14 @@ class Sketch:
                 return "a point is not finite"
         if self.recorded():
             return ""
-        given = {}
+        given, radii = {}, {}
         for c in self.constraints:
             if isinstance(c, Relation) and c.kind == "arc":
+                continue
+            if isinstance(c, Relation) and c.kind == "radius" and isinstance(c.items[0], Circle):
+                if c.items[0].index in radii:
+                    return "a circle with two radii"
+                radii[c.items[0].index] = c
                 continue
             if not isinstance(c, Distance) or c.start is not self.origin() or c.end is self.origin():
                 return "a distance that does not run from the origin to a point"
@@ -269,12 +276,17 @@ class Sketch:
             if ("h", point.index) not in given and ("v", point.index) not in given:
                 return "a point without a horizontal and a vertical distance"
         arcs = [c for c in self.curves if isinstance(c, Arc)]
-        if len(arcs) != sum(1 for c in self.constraints if isinstance(c, Relation)):
+        if len(arcs) != sum(1 for c in self.constraints if isinstance(c, Relation) and c.kind == "arc"):
             return "an arc without its own rule"
+        if any(isinstance(c, Circle) and c.index not in radii for c in self.curves):
+            return "a circle without a radius"
         problem, size, inverse = self._place(given, arcs)
         if problem:
             return problem
-        residual = math.sqrt(sum(c.residual() ** 2 for c in given.values()) + sum(_uneven(a) ** 2 for a in arcs))
+        # A radius holds its own unknown and no other: one more equation of size 1, with an inverse of 1.
+        size, inverse = size + len(radii), inverse + len(radii)
+        residual = math.sqrt(sum(c.residual() ** 2 for c in given.values()) + sum(_uneven(a) ** 2 for a in arcs)
+                             + sum((c.items[0].radius - c.value) ** 2 for c in radii.values()))
         if not residual <= RESIDUAL_LIMIT:
             return "a distance does not match its point (residual %g)" % residual
         if size and 1.0 / math.sqrt(size * inverse) < CONDITION_LIMIT:
@@ -333,8 +345,8 @@ class Sketch:
             for b in self.points[i + 1:]:
                 if math.hypot(a.x - b.x, a.y - b.y) < CLOSE_LIMIT and (a.index or self._uses(a)):
                     return "two points closer than %g mm" % CLOSE_LIMIT
-        if any(isinstance(c, Circle) for c in self.curves):
-            return "a circle in a sketch that changes with size"
+        if any(isinstance(c, Circle) and not c.radius > CLOSE_LIMIT for c in self.curves):
+            return "a circle without a size"
         return outline.problem(self.curves, CLOSE_LIMIT)
 
     def _uses(self, point):
@@ -351,12 +363,21 @@ class Sketch:
         return VerificationReport("unverified" if problem else FULLY_CONSTRAINED, problem)
 
     def profiles(self):
+        regions = self._regions()
+        for region in regions:
+            region.entities = [self.curves[n] for n in region.outer]
+        return regions
+
+    def _regions(self):
         """The closed regions of the line graph, each with its outer loop and holes as curve numbers. With an arc in
-        it, the regions are the ones Go found in the same recorded sketch, or the one region of a single outline."""
-        if any(isinstance(c, Arc) for c in self.curves):
+        it, or with a circle in a sketch no record has, the regions are the ones Go found in the same recorded sketch,
+        or the insides of outlines that lie apart."""
+        arcs = any(isinstance(c, Arc) for c in self.curves)
+        if arcs or any(isinstance(c, Circle) for c in self.curves):
             known = self._match()
             if known is None:
-                return [self._outline()]
+                return self._outlines()
+        if arcs:
             return [Profile(list(outer), [list(h) for h in holes], 0.0) for outer, holes in known["regions"]]
         leaving = {}
         bounding = [c for c in self.curves if isinstance(c, Line) and not c.construction]
@@ -402,17 +423,38 @@ class Sketch:
             regions.append(Profile([circle.index], [], area))
         return regions
 
-    def _outline(self):
-        """The region inside all lines and arcs, which must follow each other round one loop. solve() has refused
+    def _outlines(self):
+        """The region inside each circle and each loop of lines and arcs, which must all lie apart. solve() has refused
         curves that meet anywhere but at their shared ends."""
         curves = [c for c in self.curves if not c.construction]
         joined = {}
         for c in curves:
+            if isinstance(c, Circle):
+                continue
             for a, b in ((c.start, c.end), (c.end, c.start)):
                 joined.setdefault(a.index, []).append((c, b))
-        if any(isinstance(c, Circle) for c in curves) or any(len(out) != 2 for out in joined.values()):
-            raise GoError("unsupported sketch at this size: arcs outside a single outline")
-        first = curves[0]
+        if any(len(out) != 2 for out in joined.values()):
+            raise GoError("unsupported sketch at this size: curves that are not closed outlines")
+        out, loops, taken = [], [], set()
+        for c in curves:
+            if c.index in taken:
+                continue
+            region = (Profile([c.index], [], math.pi * c.radius ** 2) if isinstance(c, Circle)
+                      else self._outline(c, joined))
+            taken.update(region.outer)
+            out.append(region)
+            loops.append([self.curves[n] for n in region.outer])
+        for a in loops:
+            at = a[0].center if isinstance(a[0], Circle) else a[0].start
+            for b in loops:
+                # The outlines do not cross, so one point of a tells for all of it. A circle's centre can lie in an
+                # outline inside the circle, which the circle's own turn refuses.
+                if a is not b and outline.within(b, (at.x, at.y)):
+                    raise GoError("unsupported sketch at this size: an outline inside another")
+        return out
+
+    def _outline(self, first, joined):
+        """The region inside the loop of lines and arcs that the first one is part of."""
         order, area, at, through = [], 0.0, first.start, first
         while not order or through is not first:
             order.append(through.index)
@@ -421,8 +463,6 @@ class Sketch:
             if isinstance(through, Arc):
                 area += outline.Bow(through).bulge() * (1 if at is through.start else -1)
             at, through = after, next(c for c, _ in joined[after.index] if c is not through)
-        if len(order) != len(curves):
-            raise GoError("unsupported sketch at this size: arcs outside a single outline")
         return Profile(order, [], abs(area))
 
     def data(self, frame=None):

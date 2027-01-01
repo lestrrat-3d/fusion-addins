@@ -71,12 +71,17 @@ class Surface:
                 "angle": self.angle, "minor": self.minor}
 
 
+def _region_loops(op):
+    """The curve numbers of every loop of every region."""
+    return [loop for outer, holes in op["regions"] for loop in [outer] + holes]
+
+
 def _loops(op):
-    """The region's loops: each a list of line segments in sketch coordinates, or a circle. An arc is a list of short
-    segments here; its own centre and radius are in arcs()."""
+    """The loops of all the operation's regions, which lie apart: each a list of line segments in sketch coordinates, or
+    a circle. An arc is a list of short segments here; its own centre and radius are in arcs()."""
     points, curves = op["sketch"]["points"], op["sketch"]["curves"]
     out = []
-    for loop in [op["region"][0]] + op["region"][1]:
+    for loop in _region_loops(op):
         first = curves[loop[0]]
         if first[0] == "circle":
             out.append(("circle", tuple(points[first[1]]), first[2]))
@@ -125,7 +130,7 @@ def _region_curves(op):
     """(lines, arcs) of the region's loops, circles left out."""
     points, curves = op["sketch"]["points"], op["sketch"]["curves"]
     lines, arcs = [], []
-    for loop in [op["region"][0]] + op["region"][1]:
+    for loop in _region_loops(op):
         for n in loop:
             if curves[n][0] == "line":
                 lines.append((tuple(points[curves[n][1]]), tuple(points[curves[n][2]])))
@@ -174,7 +179,7 @@ class Prism:
         frame = {k: Vec(*v) for k, v in op["frame"].items()}
         self.origin, self.u, self.v = frame["origin"], frame["u"], frame["v"]
         self.normal = self.u.cross(self.v)
-        self.length = op["distance"]
+        self.low, self.high = -op["down"], op["up"]
         self.loops = _loops(op)
         self.segments = [s for loop in self.loops if loop[0] == "lines" for s in loop[1]]
         self.circles = [loop for loop in self.loops if loop[0] == "circle"]
@@ -183,8 +188,11 @@ class Prism:
         flat = [p for s in self.segments for p in s]
         for _, (cx, cy), r in self.circles:
             flat += [(cx - r, cy - r), (cx + r, cy + r), (cx - r, cy + r), (cx + r, cy - r)]
-        corners = [self.point(x, y, h) for x, y in flat for h in (0.0, self.length)]
+        corners = [self.point(x, y, h) for x, y in flat for h in (self.low, self.high)]
         self.box = _box(corners)
+
+    def _at(self, share):
+        return self.low + (self.high - self.low) * share
 
     def point(self, x, y, h):
         return self.origin.add(self.u.scale(x)).add(self.v.scale(y)).add(self.normal.scale(h))
@@ -204,7 +212,7 @@ class Prism:
         if _outside(self.box, p):
             return False
         d = p.sub(self.origin)
-        return 0 < d.dot(self.normal) < self.length and self.inside_region((d.dot(self.u), d.dot(self.v)))
+        return self.low < d.dot(self.normal) < self.high and self.inside_region((d.dot(self.u), d.dot(self.v)))
 
     def _outward(self, p, n):
         return n if not self.inside_region((p[0] + n[0] * 1e-7, p[1] + n[1] * 1e-7)) else (-n[0], -n[1])
@@ -219,14 +227,14 @@ class Prism:
                 c, s = (x - arc.centre[0]) / arc.radius, (y - arc.centre[1]) / arc.radius
                 n = self._outward((x, y), (c, s))
                 normal = self.u.scale(n[0]).add(self.v.scale(n[1]))
-                samples += [(self.point(x, y, self.length * g), normal) for g in FRACTIONS]
+                samples += [(self.point(x, y, self._at(g)), normal) for g in FRACTIONS]
             out.append((Surface("cylinder", self.point(arc.centre[0], arc.centre[1], 0), self.normal,
                                 radius=arc.radius), samples))
         for (ax, ay), (bx, by) in self.lines:
             length = math.hypot(bx - ax, by - ay)
             n = self._outward(((ax + bx) / 2, (ay + by) / 2), ((by - ay) / length, (ax - bx) / length))
             normal = self.u.scale(n[0]).add(self.v.scale(n[1]))
-            samples = [(self.point(ax + (bx - ax) * f, ay + (by - ay) * f, self.length * g), normal)
+            samples = [(self.point(ax + (bx - ax) * f, ay + (by - ay) * f, self._at(g)), normal)
                        for f in along for g in FRACTIONS]
             out.append((Surface("plane", self.point(ax, ay, 0), normal), samples))
         for _, (cx, cy), r in self.circles:
@@ -235,9 +243,9 @@ class Prism:
                 c, s = math.cos(angle), math.sin(angle)
                 n = self._outward((cx + r * c, cy + r * s), (c, s))
                 normal = self.u.scale(n[0]).add(self.v.scale(n[1]))
-                samples += [(self.point(cx + r * c, cy + r * s, self.length * g), normal) for g in FRACTIONS]
+                samples += [(self.point(cx + r * c, cy + r * s, self._at(g)), normal) for g in FRACTIONS]
             out.append((Surface("cylinder", self.point(cx, cy, 0), self.normal, radius=r), samples))
-        for h in (0.0, self.length):
+        for h in (self.low, self.high):
             samples = [(self.point(x, y, h), self.normal) for x, y in self._cap_points(along, angles)]
             out.append((Surface("plane", self.point(0, 0, h), self.normal), samples))
         return out
@@ -389,7 +397,7 @@ class Loft:
         """The corners of a section, in the order of its curves."""
         frame = {k: Vec(*v) for k, v in section["frame"].items()}
         points, curves = section["sketch"]["points"], section["sketch"]["curves"]
-        outer, holes = section["region"]
+        (outer, holes), = section["regions"]
         if holes or any(curves[n][0] != "line" for n in outer):
             raise ValueError("a loft section must be one polygon")
         ring, at = [], curves[outer[0]][1]
@@ -650,7 +658,8 @@ def solids(plan):
         elif op["kind"] == "loft":
             out[op["output"]] = Loft(op)
         elif op["kind"] == "copy":
-            out[op["output"]] = out[op["inputs"][0]]
+            source = out[op["inputs"][0]]
+            out[op["output"]] = Moved(source, op["matrix"]) if "matrix" in op else source
         elif op["kind"] == "transform":
             out[op["output"]] = Moved(out[op["inputs"][0]], op["matrix"])
         elif op["kind"] == "intersect":
@@ -665,6 +674,8 @@ def solids(plan):
             out[op["output"]] = Chamfered(out[op["inputs"][0]], op)
         elif op["kind"] == "cutextrude":
             out[op["output"]] = Cut(out[op["inputs"][0]], Prism(op))
+        elif op["kind"] == "cutrevolve":
+            out[op["output"]] = Cut(out[op["inputs"][0]], Revolved(op))
         elif op["kind"] == "underhead":
             out[op["output"]] = Union([out[op["inputs"][0]], Wedge(op)])
         elif op["kind"] == "union":

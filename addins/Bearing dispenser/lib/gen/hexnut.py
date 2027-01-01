@@ -59,20 +59,19 @@ class Options:
 
 
 class Result:
-    def __init__(self, body=None, hexagon=None, lower_chamfer=None, upper_chamfer=None):
+    def __init__(self, body=None, hexagon=None, chamfer=None):
         self.body = body
         self.hexagon = hexagon
-        self.lower_chamfer = lower_chamfer
-        self.upper_chamfer = upper_chamfer
+        self.chamfer = chamfer
 
     def copy(self):
-        return Result(self.body, self.hexagon, self.lower_chamfer, self.upper_chamfer)
+        return Result(self.body, self.hexagon, self.chamfer)
 
     def __eq__(self, other):
-        return self.body == other.body and self.hexagon == other.hexagon and self.lower_chamfer == other.lower_chamfer and self.upper_chamfer == other.upper_chamfer
+        return self.body == other.body and self.hexagon == other.hexagon and self.chamfer == other.chamfer
 
     def __hash__(self):
-        return hash((self.body, self.hexagon, self.lower_chamfer, self.upper_chamfer, ))
+        return hash((self.body, self.hexagon, self.chamfer, ))
 
 
 def build(ctx, doc, s, o, placement):
@@ -96,17 +95,15 @@ def build(ctx, doc, s, o, placement):
     body, err_3 = extrude_hexagon(ctx, doc, world, s.copy(), o.copy(), r)
     if (err_3 is not None):
         return None, err_3
-    for upper in [False, True]:
-        if (((upper and (not o.chamfer_upper))) or (((not upper) and (not o.chamfer_lower)))):
-            continue
-        body, err_3 = cut_chamfer(ctx, doc, world, s.copy(), r, body, upper)
+    if (o.chamfer_lower or o.chamfer_upper):
+        body, err_3 = cut_chamfers(ctx, world, s.copy(), o.copy(), r, body)
         if (err_3 is not None):
             return None, err_3
     if (placement is not None):
         transform, err_4 = r3.from_frame(placement)
         if (err_4 is not None):
             return None, gofmt.errorf("hexnut: create placement transform: %w", err_4)
-        body, err_4 = decad.transform(body, transform).do(ctx, at="internal/hexnut/hexnut.go:114")
+        body, err_4 = decad.transform(body, transform).do(ctx, at="internal/hexnut/hexnut.go:111")
         if (err_4 is not None):
             return None, gofmt.errorf("hexnut: place nut body: %w", err_4)
     if (not body.is_solid()):
@@ -116,7 +113,7 @@ def build(ctx, doc, s, o, placement):
 
 
 def extrude_hexagon(ctx, doc, world, size, o, r):
-    # internal/hexnut/hexnut.go:126
+    # internal/hexnut/hexnut.go:123
     size = size.copy()
     o = o.copy()
     s, err = world.create_sketch(world.xy())
@@ -144,55 +141,86 @@ def extrude_hexagon(ctx, doc, world, size, o, r):
         profile = candidate
     if (profile is None):
         return None, gofmt.errorf("hexnut: select hexagon profile: no valid profile with %d holes", holes)
-    prism, err = decad.extrude(doc, s, profile, decad.Distance(d=units.millimeters(size.thickness), dir=decad.ALONG)).do(ctx, at="internal/hexnut/hexnut.go:166")
+    prism, err = decad.extrude(doc, s, profile, decad.Distance(d=units.millimeters(size.thickness), dir=decad.ALONG)).do(ctx, at="internal/hexnut/hexnut.go:163")
     if (err is not None):
         return None, gofmt.errorf("hexnut: extrude hexagon: %w", err)
     return prism, None
 
 
-def cut_chamfer(ctx, doc, world, size, r, body, upper):
-    # internal/hexnut/hexnut.go:177
+def cut_chamfers(ctx, world, size, o, r, body):
+    # internal/hexnut/hexnut.go:173
     size = size.copy()
-    name = "lower"
-    if upper:
-        name = "upper"
+    o = o.copy()
     s, err = world.create_sketch(world.xz())
     if (err is not None):
-        return None, gofmt.errorf("hexnut: create %s chamfer sketch: %w", name, err)
-    origin = s.origin()
-    slope = gomath.tan(0.5235987755982989)
+        return None, gofmt.errorf("hexnut: create chamfer sketch: %w", err)
+    count = 1
     outer_r = (rt.fdiv(size.across_corners(), 2.0) + chamfer_margin)
-    sign, face, angle = 1.0, 0.0, chamfer_angle
-    if upper:
-        sign, face, angle = -1.0, size.thickness, -30.0
-    outer_z = (face + ((sign * ((outer_r - rt.fdiv(size.bearing_diameter, 2.0)))) * slope))
-    start_z = (face - (sign * chamfer_reach))
-    start = s.create_point((rt.fdiv(size.bearing_diameter, 2.0) - rt.fdiv(chamfer_reach, slope)), start_z)
-    foot = s.create_point(outer_r, start_z)
-    corner = s.create_point(outer_r, outer_z)
-    base = s.create_line(start, foot)
-    cone = s.create_line(start, corner)
-    side = s.create_line(foot, corner)
-    s.add_constraint(sketch.new_horizontal_distance(origin, foot, outer_r), sketch.new_vertical_distance(origin, foot, start_z), sketch.new_horizontal(base), sketch.new_horizontal_distance(origin, start, (rt.fdiv(size.bearing_diameter, 2.0) - rt.fdiv(chamfer_reach, slope))), sketch.new_vertical(side), sketch.new_angle(base, cone, angle))
-    profile, err = solved_profile(ctx, s)
-    if (err is not None):
-        return None, gofmt.errorf("hexnut: %s chamfer sketch: %w", name, err)
-    if upper:
-        r.upper_chamfer = s
+    meeting_r = (rt.fdiv(size.bearing_diameter, 2.0) + rt.fdiv(rt.fdiv(size.thickness, 2.0), chamfer_slope()))
+    if ((o.chamfer_lower and o.chamfer_upper) and (meeting_r < (outer_r + chamfer_margin))):
+        draw_joined_chamfers(s, size.copy(), gomath.builtin_max(outer_r, (meeting_r + chamfer_margin)))
+    elif (o.chamfer_lower and o.chamfer_upper):
+        draw_chamfer(s, size.copy(), outer_r, 1.0, 0.0)
+        draw_chamfer(s, size.copy(), outer_r, -1.0, size.thickness)
+        count = 2
+    elif o.chamfer_lower:
+        draw_chamfer(s, size.copy(), outer_r, 1.0, 0.0)
     else:
-        r.lower_chamfer = s
+        draw_chamfer(s, size.copy(), outer_r, -1.0, size.thickness)
+    err_2 = solve_fully(ctx, s)
+    if (err_2 is not None):
+        return None, gofmt.errorf("hexnut: chamfer sketch: %w", err_2)
+    profiles = s.profiles()
+    if (len(profiles) != count):
+        return None, gofmt.errorf("hexnut: select chamfer profiles: got %d, want %d", len(profiles), count)
+    for p in profiles:
+        if (not p.valid):
+            return None, gofmt.errorf("hexnut: select chamfer profiles: a region is not valid")
+    r.chamfer = s
     axis = decad.SketchLine(start=decad.Point2(u=0.0, v=0.0), end=decad.Point2(u=0.0, v=1.0))
-    tool, err = decad.revolve(doc, s, profile, axis, decad.FullRevolution()).do(ctx, at="internal/hexnut/hexnut.go:222")
+    body, err = decad.cut_revolve(body, s, profiles, axis, decad.FullRevolution()).do(ctx, at="internal/hexnut/hexnut.go:209")
     if (err is not None):
-        return None, gofmt.errorf("hexnut: revolve %s chamfer tool: %w", name, err)
-    body, err = decad.cut(body, tool).do(ctx, at="internal/hexnut/hexnut.go:226")
-    if (err is not None):
-        return None, gofmt.errorf("hexnut: cut %s chamfer: %w", name, err)
+        return None, gofmt.errorf("hexnut: cut chamfers: %w", err)
     return body, None
 
 
+def chamfer_slope():
+    # internal/hexnut/hexnut.go:216
+    return gomath.tan(0.5235987755982989)
+
+
+def draw_base(s, size, outer_r, sign, face):
+    # internal/hexnut/hexnut.go:220
+    size = size.copy()
+    origin = s.origin()
+    start_r, start_z = (rt.fdiv(size.bearing_diameter, 2.0) - rt.fdiv(chamfer_reach, chamfer_slope())), (face - (sign * chamfer_reach))
+    start, foot = s.create_point(start_r, start_z), s.create_point(outer_r, start_z)
+    base = s.create_line(start, foot)
+    s.add_constraint(sketch.new_horizontal_distance(origin, foot, outer_r), sketch.new_vertical_distance(origin, foot, start_z), sketch.new_horizontal(base), sketch.new_horizontal_distance(origin, start, start_r))
+    return base
+
+
+def draw_chamfer(s, size, outer_r, sign, face):
+    # internal/hexnut/hexnut.go:237
+    size = size.copy()
+    base = draw_base(s, size.copy(), outer_r, sign, face)
+    corner = s.create_point(outer_r, (face + ((sign * ((outer_r - rt.fdiv(size.bearing_diameter, 2.0)))) * chamfer_slope())))
+    cone = s.create_line(base.start, corner)
+    side = s.create_line(base.end, corner)
+    s.add_constraint(sketch.new_vertical(side), sketch.new_angle(base, cone, (sign * chamfer_angle)))
+
+
+def draw_joined_chamfers(s, size, outer_r):
+    # internal/hexnut/hexnut.go:246
+    size = size.copy()
+    lower, upper = draw_base(s, size.copy(), outer_r, 1.0, 0.0), draw_base(s, size.copy(), outer_r, -1.0, size.thickness)
+    meeting = s.create_point((rt.fdiv(size.bearing_diameter, 2.0) + rt.fdiv(rt.fdiv(size.thickness, 2.0), chamfer_slope())), rt.fdiv(size.thickness, 2.0))
+    s.create_line(lower.end, upper.end)
+    s.add_constraint(sketch.new_angle(lower, s.create_line(lower.start, meeting), chamfer_angle), sketch.new_angle(upper, s.create_line(upper.start, meeting), -30.0))
+
+
 def solve_fully(ctx, s):
-    # internal/hexnut/hexnut.go:233
+    # internal/hexnut/hexnut.go:257
     _, err = s.solve(ctx)
     if (err is not None):
         return gofmt.errorf("solve: %w", err)
@@ -200,14 +228,3 @@ def solve_fully(ctx, s):
     if (err_2 is not None):
         return gofmt.errorf("verify: %w", err_2)
     return None
-
-
-def solved_profile(ctx, s):
-    # internal/hexnut/hexnut.go:244
-    err = solve_fully(ctx, s)
-    if (err is not None):
-        return None, err
-    profiles = s.profiles()
-    if ((len(profiles) != 1) or (not profiles[0].valid)):
-        return None, gofmt.errorf("select profile: got %d profiles, want one valid region", len(profiles))
-    return profiles[0], None

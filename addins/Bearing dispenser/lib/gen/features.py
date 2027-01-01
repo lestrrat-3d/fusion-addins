@@ -186,6 +186,6 @@ def _without_step(plan):
         frame = op.get("frame")
         if op["kind"] == "extrude" and abs(frame["origin"][2] - SLOT_FLOOR) < 1e-9:
             frame["origin"][2] = STRIP_BOTTOM
-            op["distance"] -= STRIP_BOTTOM - SLOT_FLOOR
+            op["up"] -= STRIP_BOTTOM - SLOT_FLOOR
     assert flat != plan, "no slot to move"
     return flat

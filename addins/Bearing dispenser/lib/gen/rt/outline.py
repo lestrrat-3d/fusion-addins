@@ -1,5 +1,5 @@
 # Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
-"""Where lines and arcs of a sketch meet, and how near they come."""
+"""Where lines, arcs and circles of a sketch meet, and how near they come."""
 
 import math
 
@@ -51,6 +51,46 @@ class Bow:
     def bulge(self):
         """The area between the arc and its chord."""
         return self.radius ** 2 * (self.sweep - math.sin(self.sweep)) / 2
+
+
+class Ring(Bow):
+    """A whole circle, as an arc that ends where it starts."""
+
+    def __init__(self, circle):
+        self.centre, self.radius = _xy(circle.center), circle.radius
+        self.start = self.end = (self.centre[0] + self.radius, self.centre[1])
+        self.begin, self.sweep = 0.0, 2 * math.pi
+
+    def near(self, p):
+        return abs(math.dist(p, self.centre) - self.radius)
+
+
+def _shape(curve):
+    return (Ring if hasattr(curve, "radius") else Bow if hasattr(curve, "center") else Segment)(curve)
+
+
+def within(loop, p):
+    """Whether p is inside a circle or a closed loop of lines and arcs, in order. p must be off the curves."""
+    if hasattr(loop[0], "radius"):
+        return math.dist(_xy(loop[0].center), p) < loop[0].radius
+    turned = 0.0
+    for i, curve in enumerate(loop):
+        following = loop[(i + 1) % len(loop)]
+        if len(loop) == 2:
+            forward = i == 0 or curve.start is loop[0].end
+        else:
+            forward = curve.end is following.start or curve.end is following.end
+        a, b = (_xy(curve.start), _xy(curve.end)) if forward else (_xy(curve.end), _xy(curve.start))
+        ax, ay, bx, by = a[0] - p[0], a[1] - p[1], b[0] - p[0], b[1] - p[1]
+        turned += math.atan2(ax * by - ay * bx, ax * bx + ay * by)
+        if hasattr(curve, "center"):
+            bow = Bow(curve)
+            # Between an arc and its chord the arc goes round the other side of p than the chord does.
+            (sx, sy), (ex, ey) = bow.start, bow.end
+            right = (ex - sx) * (p[1] - sy) - (ey - sy) * (p[0] - sx) < 0
+            if right and math.dist(p, bow.centre) < bow.radius:
+                turned += 2 * math.pi if forward else -2 * math.pi
+    return abs(turned) > math.pi
 
 
 def _xy(point):
@@ -108,14 +148,18 @@ def _candidates(a, b):
 
 
 def problem(curves, limit):
-    """Why the lines and arcs are not clear of each other, or an empty string. Curves that share an end may meet
+    """Why the curves are not clear of each other, or an empty string. Curves that share an end may meet
     there only."""
-    shapes = [(Bow if hasattr(c, "center") else Segment)(c) for c in curves]
+    shapes = [_shape(c) for c in curves]
+
+    def ends_of(curve):
+        return () if hasattr(curve, "radius") else (curve.start, curve.end)
+
     for i, a in enumerate(shapes):
         for j in range(i + 1, len(shapes)):
             b = shapes[j]
-            ends = {p.index: _xy(p) for p in (curves[i].start, curves[i].end)}
-            shared = [ends[p.index] for p in (curves[j].start, curves[j].end) if p.index in ends]
+            ends = {p.index: _xy(p) for p in ends_of(curves[i])}
+            shared = [ends[p.index] for p in ends_of(curves[j]) if p.index in ends]
             if len(shared) == 1:  # with two, those are the only places where they meet
                 p = _second(a, b, shared[0])
                 if math.dist(p, shared[0]) >= SAME_PLACE and a.near(p) + b.near(p) < SAME_PLACE:
