@@ -1,7 +1,8 @@
 # Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
 """Gives a drawn Fusion sketch the constraints its plan carries, and reports whether Fusion calls it fully constrained.
 
-Everything is measured from the sketch's own origin point, and nothing is fixed in place. The curves are drawn where
+Everything is measured from the sketch's own origin point, and nothing is fixed in place. Each place along an axis is
+dimensioned once, and every other point at that place is lined up with the dimensioned one. The curves are drawn where
 they belong first, so no constraint has to move anything. One that Fusion refuses does not stop the build: the report
 lists it, so that one run shows them all.
 """
@@ -81,6 +82,8 @@ class Pen:
     def __init__(self, drawing, data, place_at, at):
         self.drawing, self.data, self.place_at, self.at = drawing, data, place_at, at
         self.problems, self.made, self.curves = [], {}, {}
+        # Every distance given so far: the point it runs from, whether it is horizontal, its size, the point it holds.
+        self.held = []
         self.root = joined(data)
         start, across = place_at(0.0, 0.0), place_at(1.0, 0.0)
         # The plan's horizontal can be Fusion's vertical: Fusion chooses which way a sketch's axes run.
@@ -129,14 +132,20 @@ class Pen:
 
     def _apart(self, a, b, distance, across):
         """Holds b at its distance in mm from a, along Fusion's horizontal or its vertical. Fusion has no dimension of
-        zero, so a zero distance is a constraint that lines the two points up."""
+        zero, so a zero distance is a constraint that lines the two points up. A distance that another point already has
+        from a lines b up with that point: Fusion refuses some repeated distances as over-constraining."""
         kinds = adsk.fusion.DimensionOrientations
         rules = self.drawing.geometricConstraints
         name = "horizontal" if across else "vertical"
+        line_up = rules.addVerticalPoints if across else rules.addHorizontalPoints
         if abs(distance) <= ZERO:
-            line_up = rules.addVerticalPoints if across else rules.addHorizontalPoints
             self._try("a zero %s distance" % name, line_up, a, b)
             return
+        for start, along, size, point in self.held:
+            if start is a and along == across and abs(size - distance) <= ZERO and point is not b:
+                self._try("lining up two points at a %s distance of %g mm" % (name, abs(distance)), line_up, point, b)
+                return
+        self.held.append((a, across, distance, b))
         p, q = a.geometry, b.geometry
         text = adsk.core.Point3D.create((p.x + q.x) / 2 + (0.0 if across else 0.2),
                                         (p.y + q.y) / 2 + (0.2 if across else 0.0), 0.0)

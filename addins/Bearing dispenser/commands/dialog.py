@@ -59,7 +59,8 @@ def read_values(inputs):
         item = adsk.core.ValueCommandInput.cast(inputs.itemById(field["name"]))
         if not item.isValidExpression:
             return None, "%s: invalid value" % field["label"]
-        values[field["name"]] = item.value * 10
+        # Fusion holds 14 mm as 1.4000000000000001 cm. Rounding to 1e-9 mm gives back the number that was typed.
+        values[field["name"]] = round(item.value * 10, 9)
     if model.TEST_ENTRY:
         values[model.TEST_ENTRY] = 0.0  # only the tests build through it
     error = entry.validate(values)
