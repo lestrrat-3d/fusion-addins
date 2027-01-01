@@ -152,7 +152,25 @@ class Rules(Many):
 
 
 class Sizes(Many):
-    """Dimensions. Fusion measures each from the drawn sketch, and has none of zero."""
+    """Dimensions. Fusion measures each from the drawn sketch, and has none of zero.
+
+    In a Fusion run of 58 sketches it refused every distance from the sketch's origin point that repeated the first one
+    given in that direction, and no other. Why is not known: the refused distance was not redundant.
+    """
+
+    def __init__(self, drawing):
+        super().__init__()
+        self.drawing, self.first = drawing, {}
+        # Distances given more than once from one point in one direction, also those Fusion takes.
+        self.given, self.repeated = [], []
+
+    def refuse_repeated(self, a, orientation, distance):
+        if a is not self.drawing.originPoint or orientation == "aligned":
+            return
+        if orientation not in self.first:
+            self.first[orientation] = distance
+        elif abs(self.first[orientation] - distance) < 1e-9:
+            raise RuntimeError("3 : VCS_SKETCH_OVER_CONSTRAINTS")
 
     def measure(self, value, *items):
         if abs(value()) < 1e-9:
@@ -161,8 +179,13 @@ class Sizes(Many):
         return types.SimpleNamespace(parameter=types.SimpleNamespace(value=abs(value())))
 
     def addDistanceDimension(self, a, b, orientation, text):
-        return self.measure({"aligned": lambda: math.hypot(b.x - a.x, b.y - a.y), "horizontal": lambda: b.x - a.x,
-                             "vertical": lambda: b.y - a.y}[orientation], a, b)
+        value = {"aligned": lambda: math.hypot(b.x - a.x, b.y - a.y), "horizontal": lambda: b.x - a.x,
+                 "vertical": lambda: b.y - a.y}[orientation]
+        if any(start is a and way == orientation and abs(size - value()) < 1e-9 for start, way, size in self.given):
+            self.repeated.append((orientation, value()))
+        self.given.append((a, orientation, value()))
+        self.refuse_repeated(a, orientation, value())
+        return self.measure(value, a, b)
 
     def addOffsetDimension(self, line, point, text):
         return self.measure(lambda: off(line, point), line, point)
@@ -266,7 +289,7 @@ class Sketch:
         self.sketchCurves = types.SimpleNamespace(sketchLines=Curves(), sketchCircles=Curves(), sketchArcs=Curves())
         self.originPoint = Point3D(0.0, 0.0, 0.0)
         self.sketchPoints = Points()
-        self.geometricConstraints, self.sketchDimensions = Rules(), Sizes()
+        self.geometricConstraints, self.sketchDimensions = Rules(), Sizes(self)
 
     @property
     def isFullyConstrained(self):
@@ -1017,6 +1040,7 @@ class SketchConstraintTest(unittest.TestCase):
         for step, op in enumerate(plan["ops"]):
             for drawing in self.drawn(op, report):
                 self.assertEqual(freedom(drawing), (0, 0), "step %d, (free, spare)" % (step + 1))
+                self.assertEqual(drawing.sketchDimensions.repeated, [], "step %d" % (step + 1))
                 sketches.append(drawing)
         self.assertEqual(report.problems, [])
         self.assertEqual((report.sketches, report.full), (len(sketches), len(sketches)))
@@ -1049,6 +1073,19 @@ class SketchConstraintTest(unittest.TestCase):
         drawing, = self.drawn(op, report)
         return drawing, report
 
+    def test_the_stand_in_refuses_what_fusion_refused(self):
+        """A rectangle with each corner held by two distances. In Fusion the second corner's vertical distance and the
+        last one's horizontal distance were refused; the repeats of a later distance were not."""
+        sketch, far = Sketch("xy"), Point3D(0, 0, 0)
+        refused = []
+        for name, (x, y) in {"1": (-7.4, -10.35), "2": (7.4, -10.35), "3": (7.4, 2.94), "4": (-7.4, 2.94)}.items():
+            for way in ("horizontal", "vertical"):
+                try:
+                    sketch.sketchDimensions.addDistanceDimension(sketch.originPoint, Point3D(x, y, 0), way, far)
+                except RuntimeError:
+                    refused.append(name + way[0])
+        self.assertEqual(refused, ["2v", "4h"])
+
     def test_a_missing_constraint_is_reported(self):
         drawing, report = self.sketch_with(lambda rows: rows[1:])
         self.assertEqual(freedom(drawing), (1, 0))
@@ -1056,8 +1093,9 @@ class SketchConstraintTest(unittest.TestCase):
         self.assertIn("not fully constrained", report.problems[0])
 
     def test_a_spare_constraint_is_noticed_here(self):
-        drawing, _ = self.sketch_with(lambda rows: rows + rows[:1])
-        self.assertEqual(freedom(drawing), (0, 1))
+        drawing, report = self.sketch_with(lambda rows: rows + rows[:1])
+        refused = [one for one in report.problems if "OVER_CONSTRAINTS" in one]
+        self.assertEqual((freedom(drawing)[0], freedom(drawing)[1] + len(refused)), (0, 1))
 
     def test_a_refused_constraint_does_not_stop_the_build(self):
         refuse = lambda *args: (_ for _ in ()).throw(RuntimeError("3 : over constrained"))
@@ -1091,6 +1129,12 @@ class SketchConstraintTest(unittest.TestCase):
     def test_an_unknown_constraint_is_reported(self):
         _, report = self.sketch_with(lambda rows: rows + [["no such rule", 0]])
         self.assertIn("no Fusion call", report.problems[0])
+
+
+def typed(mm):
+    """The value in cm that Fusion holds for a length typed in mm. A Fusion run showed that it multiplies by 0.1, which
+    makes 14 mm 1.4000000000000001 cm, where dividing by 10 makes it 1.4."""
+    return mm * 0.1
 
 
 class DialogTest(unittest.TestCase):
@@ -1130,14 +1174,29 @@ class DialogTest(unittest.TestCase):
                 setattr(core, name, types.SimpleNamespace())
             if not hasattr(getattr(core, name), "cast"):
                 getattr(core, name).cast = lambda item: item
-        for preset in model.PRESETS:
+        def read(chosen, in_cm):
             fields = {name: types.SimpleNamespace(isValidExpression=True, value=None if isinstance(value, str) else
-                                                  value / 10, selectedItem=types.SimpleNamespace(name=value))
-                      for name, value in preset["values"].items()}
-            values, error = dialog.read_values(types.SimpleNamespace(itemById=fields.get))
-            self.assertEqual(error, "")
-            with self.subTest(preset["label"]):
-                self.assertEqual(len(gen()._recorded_volumes(values)), len(plan_for(values)[0]["bodies"]))
+                                                  in_cm(value), selectedItem=types.SimpleNamespace(name=value))
+                      for name, value in chosen.items()}
+            return dialog.read_values(types.SimpleNamespace(itemById=fields.get))
+
+        for preset in model.PRESETS:
+            # A picked preset sets the value in cm; the dialog's first values and typed ones go through Fusion's units.
+            for in_cm in (lambda mm: mm / 10, typed):
+                values, error = read(preset["values"], in_cm)
+                self.assertEqual(error, "")
+                with self.subTest(preset["label"]):
+                    self.assertEqual({name: values[name] for name in preset["values"]}, preset["values"])
+                    self.assertEqual(len(gen()._recorded_volumes(values)), len(plan_for(values)[0]["bodies"]))
+        # Every recorded size the dialog can ask for, among them the limits, comes back as the number that was typed.
+        for record in records():
+            if model.TEST_ENTRY and record["params"].get(model.TEST_ENTRY):
+                continue
+            chosen = {field["name"]: record["params"][field["name"]] for field in model.FIELDS}
+            with self.subTest(size=chosen):
+                values, error = read(chosen, typed)
+                self.assertEqual(error, "")
+                self.assertEqual({name: values[name] for name in chosen}, chosen)
 
 
 class FailureMessageTest(unittest.TestCase):
