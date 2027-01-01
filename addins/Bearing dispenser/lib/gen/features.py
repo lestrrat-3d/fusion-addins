@@ -183,9 +183,8 @@ def _without_step(plan):
     """The knob is built at the origin and then placed, so its slot floor is found by its own height."""
     flat = copy.deepcopy(plan)
     for op in flat["ops"]:
-        frame = op.get("frame")
-        if op["kind"] == "extrude" and abs(frame["origin"][2] - SLOT_FLOOR) < 1e-9:
-            frame["origin"][2] = STRIP_BOTTOM
+        if op["kind"] == "cutextrude" and abs(op["start"] - SLOT_FLOOR) < 1e-9:
+            op["start"] = STRIP_BOTTOM
             op["up"] -= STRIP_BOTTOM - SLOT_FLOOR
     assert flat != plan, "no slot to move"
     return flat

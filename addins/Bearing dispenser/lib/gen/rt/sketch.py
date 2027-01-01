@@ -424,9 +424,9 @@ class Sketch:
         return regions
 
     def _outlines(self):
-        """The region inside each circle and each loop of lines and arcs, which must all lie apart. solve() has refused
-        curves that meet anywhere but at their shared ends."""
-        curves = [c for c in self.curves if not c.construction]
+        """The region inside each loop of lines and arcs and then each circle, in Go's order. They must all lie apart.
+        solve() has refused curves that meet anywhere but at their shared ends."""
+        curves = sorted((c for c in self.curves if not c.construction), key=lambda c: isinstance(c, Circle))
         joined = {}
         for c in curves:
             if isinstance(c, Circle):

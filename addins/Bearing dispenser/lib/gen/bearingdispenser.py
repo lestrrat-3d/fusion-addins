@@ -48,21 +48,22 @@ nose_radius = 6.0
 
 
 class housingPlan:
-    def __init__(self, lanes=None, band=None, shared=None, back=None, holes=None):
+    def __init__(self, lanes=None, band=None, shared=None, back=None, holes=None, squares=None):
         self.lanes = lanes
         self.band = band
         self.shared = shared
         self.back = back
         self.holes = holes
+        self.squares = squares
 
     def copy(self):
-        return housingPlan(self.lanes, self.band, self.shared, self.back, self.holes)
+        return housingPlan(self.lanes, self.band, self.shared, self.back, self.holes, self.squares)
 
     def __eq__(self, other):
-        return self.lanes == other.lanes and self.band == other.band and self.shared == other.shared and self.back == other.back and self.holes == other.holes
+        return self.lanes == other.lanes and self.band == other.band and self.shared == other.shared and self.back == other.back and self.holes == other.holes and self.squares == other.squares
 
     def __hash__(self):
-        return hash((self.lanes, self.band, self.shared, self.back, self.holes, ))
+        return hash((self.lanes, self.band, self.shared, self.back, self.holes, self.squares, ))
 
 
 class Model:
@@ -255,10 +256,10 @@ class builder:
         for q_2 in right:
             q_2 = q_2.copy()
             corners = (corners + [corner(x=(mid + q_2.x), y=q_2.y, r=q_2.r)])
-        outline, err = b.flat(0.0, rounded(*corners))
+        outline, err = b.flat(rounded(*corners))
         if (err is not None):
             return None, None, gofmt.errorf("adapter outline: %w", err)
-        body, err = b.extrude(outline, 79.8, 4.0)
+        body, err = b.extrude(outline, 0.0, 79.8, 4.0)
         if (err is not None):
             return None, None, gofmt.errorf("extrude adapter: %w", err)
         frame, err = r3.new_frame(r3.Vec(x=mid, y=back, z=37.9), r3.Vec(x=-1.0), r3.Vec(z=1.0))
@@ -271,7 +272,7 @@ class builder:
         return knobs.host, knobs.centres, None
 
     def plan(b, d):
-        # models/bearingdispenser/body.go:25
+        # models/bearingdispenser/body.go:28
         d = d.copy()
         def local_func(x):
             return lane(x, d.copy())
@@ -281,47 +282,47 @@ class builder:
         def local_func_2(x_2):
             return circle(x_2, d.pivot_y, m2fastener.hole_radius)
         outlines = (outlines + list(both(pivots(), local_func_2)))
-        all, err = b.flat(0.0, *outlines)
+        all, err = b.flat(*outlines)
         if (err is not None):
             return None, err
-        return housingPlan(lanes=all.pick(0, 2), band=all.pick(2, 3), shared=all.pick(3, 8), back=all.pick(3, 6), holes=all.pick(6, 8)), None
+        def local_func_3(x_3):
+            return bridge(x_3, d.pivot_y, bridge_square, bridge_square)
+        squares, err = b.flat(*both(pivots(), local_func_3))
+        if (err is not None):
+            return None, gofmt.errorf("bridge squares: %w", err)
+        return housingPlan(lanes=all.pick(0, 2), band=all.pick(2, 3), shared=all.pick(3, 8), back=all.pick(3, 6), holes=all.pick(6, 8), squares=squares), None
 
     def body(b, d, plan, top):
-        # models/bearingdispenser/body.go:104
+        # models/bearingdispenser/body.go:113
         d = d.copy()
         x0, x1 = (-d.outer), (pitch + d.outer)
-        outline, err = b.flat(0.0, rounded(corner(x=x0, y=d.front, r=2.0), corner(x=x1, y=d.front, r=2.0), corner(x=x1, y=(d.back - 1.0), r=0.0), corner(x=(x1 - 1.0), y=d.back, r=0.0), corner(x=(x0 + 1.0), y=d.back, r=0.0), corner(x=x0, y=(d.back - 1.0), r=0.0)))
+        outline, err = b.flat(rounded(corner(x=x0, y=d.front, r=2.0), corner(x=x1, y=d.front, r=2.0), corner(x=x1, y=(d.back - 1.0), r=0.0), corner(x=(x1 - 1.0), y=d.back, r=0.0), corner(x=(x0 + 1.0), y=d.back, r=0.0), corner(x=x0, y=(d.back - 1.0), r=0.0)))
         if (err is not None):
             return None, gofmt.errorf("body outline: %w", err)
-        body, err = b.extrude(outline, top, 0.0)
+        body, err = b.extrude(outline, 0.0, top, 0.0)
         if (err is not None):
             return None, gofmt.errorf("extrude body: %w", err)
         def local_func(x):
             h, back, front = (rt.fdiv(d.lane_width, 2.0) + 0.05), (0.2 * d.lane_width), (d.front - 1.0)
             return polygon(point(x=(x - h), y=front), point(x=(x + h), y=front), point(x=(x + h), y=(back - 0.2)), point(x=((x + h) - 0.2), y=back), point(x=((x - h) + 0.2), y=back), point(x=(x - h), y=(back - 0.2)))
         mouth = local_func
-        outlets, err = b.flat(0.0, *both(lanes(), mouth))
+        outlets, err = b.flat(*both(lanes(), mouth))
         if (err is not None):
             return None, gofmt.errorf("outlets: %w", err)
-        swing_room, err = b.flat(0.0, lever_slot(d.copy()))
+        swing_room, err = b.flat(lever_slot(d.copy()))
         if (err is not None):
             return None, gofmt.errorf("lever slot: %w", err)
         def local_func_2(x_2):
             return rounded(corner(x=(x_2 - 2.2), y=(d.pivot_y - 2.51), r=1.0), corner(x=(x_2 + 2.2), y=(d.pivot_y - 2.51), r=1.0), corner(x=(x_2 + 2.2), y=(d.chamber + 1.0), r=0.0), corner(x=(x_2 - 2.2), y=(d.chamber + 1.0), r=0.0))
-        nuts, err = b.flat(6.0, *both(pivots(), local_func_2))
+        nuts, err = b.flat(*both(pivots(), local_func_2))
         if (err is not None):
             return None, gofmt.errorf("nut slots: %w", err)
         def local_func_3(x_3):
             return bridge(x_3, d.pivot_y, 2.1, bridge_slot)
-        bridges, err = b.flat(5.6, *both(pivots(), local_func_3))
+        bridges, err = b.flat(*both(pivots(), local_func_3))
         if (err is not None):
             return None, gofmt.errorf("nut bridges: %w", err)
-        def local_func_4(x_4):
-            return bridge(x_4, d.pivot_y, bridge_square, bridge_square)
-        squares, err = b.flat(5.2, *both(pivots(), local_func_4))
-        if (err is not None):
-            return None, gofmt.errorf("nut bridge squares: %w", err)
-        return b.cut_all(body, cut(what="lanes", from_=plan.lanes, up=(top + 1.0), down=1.0), cut(what="outlets", from_=outlets, up=d.lip_z, down=1.0), cut(what="lever slot", from_=swing_room, up=slot_height, down=1.0), cut(what="band recess", from_=plan.band, up=5.0, down=1.0), cut(what="back slot", from_=plan.back, up=gomath.minimum(back_slot_top, (top + 1.0)), down=1.0), cut(what="nut slots", from_=nuts, up=2.0, down=0.0), cut(what="nut bridges", from_=bridges, up=0.5, down=0.0), cut(what="nut bridge squares", from_=squares, up=0.5, down=0.0), cut(what="screw holes", from_=plan.holes, up=screw_hole_top, down=1.0))
+        return b.cut_all(body, cut(what="lanes", from_=plan.lanes, start=0.0, up=(top + 1.0), down=1.0), cut(what="outlets", from_=outlets, start=0.0, up=d.lip_z, down=1.0), cut(what="lever slot", from_=swing_room, start=0.0, up=slot_height, down=1.0), cut(what="band recess", from_=plan.band, start=0.0, up=5.0, down=1.0), cut(what="back slot", from_=plan.back, start=0.0, up=gomath.minimum(back_slot_top, (top + 1.0)), down=1.0), cut(what="nut slots", from_=nuts, start=6.0, up=2.0, down=0.0), cut(what="nut bridges", from_=bridges, start=5.6, up=0.5, down=0.0), cut(what="nut bridge squares", from_=plan.squares, start=5.2, up=0.5, down=0.0), cut(what="screw holes", from_=plan.holes, start=0.0, up=screw_hole_top, down=1.0))
 
     def fasteners(b, d, m):
         # models/bearingdispenser/build.go:132
@@ -353,17 +354,17 @@ class builder:
         bearing = bearing.copy()
         profile, crest = bump(d.copy(), bearing.copy())
         x0, x1, front = (-d.outer), (pitch + d.outer), (crest - 1.6)
-        outline, err = b.flat(0.0, rounded(corner(x=x0, y=front, r=2.0), corner(x=x1, y=front, r=2.0), corner(x=x1, y=(d.back - 1.0), r=0.0), corner(x=(x1 - 1.0), y=d.back, r=0.0), corner(x=(x0 + 1.0), y=d.back, r=0.0), corner(x=x0, y=(d.back - 1.0), r=0.0)))
+        outline, err = b.flat(rounded(corner(x=x0, y=front, r=2.0), corner(x=x1, y=front, r=2.0), corner(x=x1, y=(d.back - 1.0), r=0.0), corner(x=(x1 - 1.0), y=d.back, r=0.0), corner(x=(x0 + 1.0), y=d.back, r=0.0), corner(x=x0, y=(d.back - 1.0), r=0.0)))
         if (err is not None):
             return None, gofmt.errorf("floor outline: %w", err)
-        floor, err = b.extrude(outline, 0.0, floor_thickness)
+        floor, err = b.extrude(outline, 0.0, 0.0, floor_thickness)
         if (err is not None):
             return None, gofmt.errorf("extrude floor: %w", err)
         half = (rt.fdiv(d.lane_width, 2.0) - bearing_play)
-        ramp, err = b.draw(r3.Vec(x=(-half)), r3.Vec(y=1.0), r3.Vec(z=1.0), profile)
+        ramp, err = b.draw(r3.Vec(), r3.Vec(y=1.0), r3.Vec(z=1.0), profile)
         if (err is not None):
             return None, gofmt.errorf("floor bump: %w", err)
-        ridge, err = b.extrude(ramp, (2.0 * half), 0.0)
+        ridge, err = b.extrude(ramp, (-half), (2.0 * half), 0.0)
         if (err is not None):
             return None, gofmt.errorf("extrude floor bump: %w", err)
         collar, err = b.collar(d.copy())
@@ -381,29 +382,23 @@ class builder:
         xn = notch_half(bearing.copy())
         def local_func(x):
             return [line((x - xn), (front - 1.0)), arc(x, (-xn), xn, 180.0, True), line((x + xn), (-xn)), line((x + xn), (front - 1.0))]
-        notches, err = b.flat(0.0, *both(lanes(), local_func))
+        notches, err = b.flat(*both(lanes(), local_func))
         if (err is not None):
             return None, gofmt.errorf("finger notches: %w", err)
-        under = -4.0
         def local_func_2(x_2):
             return circle(x_2, d.pivot_y, m2fastener.head_pocket_radius)
-        pockets, err = b.flat(under, *both(pivots(), local_func_2))
+        pockets, err = b.flat(*both(pivots(), local_func_2))
         if (err is not None):
             return None, gofmt.errorf("head pockets: %w", err)
         def local_func_3(x_3):
             return bridge(x_3, d.pivot_y, 2.5, bridge_slot)
-        bridges, err = b.flat(-2.1, *both(pivots(), local_func_3))
+        bridges, err = b.flat(*both(pivots(), local_func_3))
         if (err is not None):
             return None, gofmt.errorf("head bridges: %w", err)
-        def local_func_4(x_4):
-            return bridge(x_4, d.pivot_y, bridge_square, bridge_square)
-        squares, err = b.flat(-1.7, *both(pivots(), local_func_4))
-        if (err is not None):
-            return None, gofmt.errorf("head bridge squares: %w", err)
-        return b.cut_all(floor, cut(what="finger notches", from_=notches, up=2.0, down=5.0), cut(what="band recess", from_=plan.band, up=1.0, down=1.8), cut(what="head bridge squares", from_=squares, up=0.5, down=0.0), cut(what="head bridges", from_=bridges, up=0.5, down=0.0), cut(what="head pockets", from_=pockets, up=m2fastener.head_pocket_depth, down=m2fastener.stock), cut(what="back slot and screw holes", from_=plan.shared, up=4.2, down=5.0))
+        return b.cut_all(floor, cut(what="finger notches", from_=notches, start=0.0, up=2.0, down=5.0), cut(what="band recess", from_=plan.band, start=0.0, up=1.0, down=1.8), cut(what="head bridge squares", from_=plan.squares, start=-1.7, up=0.5, down=0.0), cut(what="head bridges", from_=bridges, start=-2.1, up=0.5, down=0.0), cut(what="head pockets", from_=pockets, start=-4.0, up=m2fastener.head_pocket_depth, down=m2fastener.stock), cut(what="back slot and screw holes", from_=plan.shared, start=0.0, up=4.2, down=5.0))
 
     def collar(b, d):
-        # models/bearingdispenser/floor.go:124
+        # models/bearingdispenser/floor.go:117
         d = d.copy()
         frame, err = r3.new_frame(r3.Vec(x=pivot_x, y=d.pivot_y), r3.Vec(z=1.0), r3.Vec(x=1.0))
         if (err is not None):
@@ -420,11 +415,11 @@ class builder:
         return collar, None
 
     def mirrored(b, part):
-        # models/bearingdispenser/floor.go:145
+        # models/bearingdispenser/floor.go:138
         middle, err = r3.new_frame(r3.Vec(x=mid), r3.Vec(y=1.0), r3.Vec(z=1.0))
         if (err is not None):
             return None, err
-        return decad.mirrored_copy(part, decad.MirrorFrame(frame=middle)).do(b.ctx, at="models/bearingdispenser/floor.go:150")
+        return decad.mirrored_copy(part, decad.MirrorFrame(frame=middle)).do(b.ctx, at="models/bearingdispenser/floor.go:143")
 
     def lever(b, d):
         # models/bearingdispenser/lever.go:101
@@ -434,10 +429,10 @@ class builder:
             edges[i].at.x, edges[i].at.y = (edges[i].at.x + pivot_x), (edges[i].at.y + d.pivot_y)
             if edges[i].arc:
                 edges[i].c.x, edges[i].c.y = (edges[i].c.x + pivot_x), (edges[i].c.y + d.pivot_y)
-        outline, err = b.flat(lever_z, edges)
+        outline, err = b.flat(edges)
         if (err is not None):
             return None, gofmt.errorf("lever outline: %w", err)
-        lever, err = b.extrude(outline, lever_thickness, 0.0)
+        lever, err = b.extrude(outline, lever_z, lever_thickness, 0.0)
         if (err is not None):
             return None, gofmt.errorf("extrude lever: %w", err)
         near, far = 0.8, 2.4
@@ -488,20 +483,26 @@ class builder:
                 return None, gofmt.errorf("outline %d has no valid profile of its own", (i_2 + 1))
         return out, None
 
-    def flat(b, z, *outlines):
+    def flat(b, *outlines):
         # models/bearingdispenser/sketch.go:190
-        return b.draw(r3.Vec(z=z), r3.Vec(x=1.0), r3.Vec(y=1.0), *outlines)
+        return b.draw(r3.Vec(), r3.Vec(x=1.0), r3.Vec(y=1.0), *outlines)
 
-    def extrude(b, d, up, down):
+    def extrude(b, d, start, up, down):
         # models/bearingdispenser/sketch.go:211
-        return decad.extrude(b.doc, d.sketch_, d.profiles[0], span(up, down)).do(b.ctx, at="models/bearingdispenser/sketch.go:212")
+        cmd = decad.extrude(b.doc, d.sketch_, d.profiles[0], span(up, down))
+        if (start != 0.0):
+            cmd = cmd.start_offset(units.millimeters(start))
+        return cmd.do(b.ctx, at="models/bearingdispenser/sketch.go:216")
 
     def cut_all(b, body, *cuts):
-        # models/bearingdispenser/sketch.go:223
+        # models/bearingdispenser/sketch.go:228
         for c in cuts:
             c = c.copy()
+            cmd = decad.cut_extrude(body, c.from_.sketch_, c.from_.profiles, span(c.up, c.down))
+            if (c.start != 0.0):
+                cmd = cmd.start_offset(units.millimeters(c.start))
             err = None
-            body, err = decad.cut_extrude(body, c.from_.sketch_, c.from_.profiles, span(c.up, c.down)).do(b.ctx, at="models/bearingdispenser/sketch.go:226")
+            body, err = cmd.do(b.ctx, at="models/bearingdispenser/sketch.go:235")
             if (err is not None):
                 return None, gofmt.errorf("cut %s: %w", c.what, err)
         return body, None
@@ -524,20 +525,21 @@ class drawing:
 
 
 class cut:
-    def __init__(self, what=None, from_=None, up=None, down=None):
+    def __init__(self, what=None, from_=None, start=None, up=None, down=None):
         self.what = what if what is not None else ""
         self.from_ = from_
+        self.start = start if start is not None else 0.0
         self.up = up if up is not None else 0.0
         self.down = down if down is not None else 0.0
 
     def copy(self):
-        return cut(self.what, self.from_, self.up, self.down)
+        return cut(self.what, self.from_, self.start, self.up, self.down)
 
     def __eq__(self, other):
-        return self.what == other.what and self.from_ == other.from_ and self.up == other.up and self.down == other.down
+        return self.what == other.what and self.from_ == other.from_ and self.start == other.start and self.up == other.up and self.down == other.down
 
     def __hash__(self):
-        return hash((self.what, self.from_, self.up, self.down, ))
+        return hash((self.what, self.from_, self.start, self.up, self.down, ))
 
 bearing605 = Bearing(od=14.0, width=5.0, bore=5.0)
 bearing608 = Bearing(od=22.0, width=7.0, bore=8.0)
@@ -562,7 +564,7 @@ def bodies(m):
 
 
 def lane(x, d):
-    # models/bearingdispenser/body.go:41
+    # models/bearingdispenser/body.go:50
     d = d.copy()
     h = rt.fdiv(d.lane_width, 2.0)
     c = (h * gomath.tan(0.39269908169872414))
@@ -573,7 +575,7 @@ def lane(x, d):
 
 
 def back_slot(d):
-    # models/bearingdispenser/body.go:61
+    # models/bearingdispenser/body.go:70
     d = d.copy()
     y0, y1, end = d.chamber, (d.chamber + 3.7), (d.back + 1.0)
     tee = rounded(corner(x=-3.15, y=y0, r=1.0), corner(x=28.85, y=y0, r=1.0), corner(x=28.85, y=y1, r=1.0), corner(x=26.6, y=y1, r=0.0), corner(x=26.1, y=(y1 + 0.5), r=0.0), corner(x=26.1, y=(d.back - 0.55), r=0.0), corner(x=27.1, y=(d.back + 0.5), r=0.0), corner(x=27.1, y=end, r=0.0), corner(x=-1.4, y=end, r=0.0), corner(x=-1.4, y=(d.back + 0.5), r=0.0), corner(x=-0.4, y=(d.back - 0.55), r=0.0), corner(x=-0.4, y=(y1 + 0.5), r=0.0), corner(x=-0.9, y=y1, r=0.0), corner(x=-3.15, y=y1, r=1.0))
@@ -587,7 +589,7 @@ def back_slot(d):
 
 
 def lever_slot(d):
-    # models/bearingdispenser/body.go:85
+    # models/bearingdispenser/body.go:94
     d = d.copy()
     half = (rt.fdiv(d.lane_width, 2.0) + 0.1)
     sin, cos = gomath.sincos(swing)
@@ -604,17 +606,17 @@ def lever_slot(d):
 
 
 def lanes():
-    # models/bearingdispenser/body.go:161
+    # models/bearingdispenser/body.go:164
     return [0.0, pitch]
 
 
 def pivots():
-    # models/bearingdispenser/body.go:164
+    # models/bearingdispenser/body.go:167
     return [pivot_x, 18.05]
 
 
 def band_bay(d):
-    # models/bearingdispenser/body.go:168
+    # models/bearingdispenser/body.go:171
     d = d.copy()
     front, outer, rear = (d.pivot_y + 3.7), (d.pivot_y + 2.0), (d.pivot_y + 10.0)
     left, right = 4.45, 21.25
@@ -622,7 +624,7 @@ def band_bay(d):
 
 
 def bridge(x, y, hx, hy):
-    # models/bearingdispenser/body.go:178
+    # models/bearingdispenser/body.go:181
     return rounded(corner(x=(x - hx), y=(y - hy), r=0.3), corner(x=(x + hx), y=(y - hy), r=0.3), corner(x=(x + hx), y=(y + hy), r=0.3), corner(x=(x - hx), y=(y + hy), r=0.3))
 
 

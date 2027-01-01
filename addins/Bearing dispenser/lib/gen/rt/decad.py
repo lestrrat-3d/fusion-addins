@@ -1,10 +1,11 @@
 # Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
 """The pure half of decad: each operation is written into the plan instead of being computed."""
 
+import math
 from dataclasses import dataclass
 
 from . import GoError, sketch
-from .r3 import Vec
+from .r3 import Vec, rotation
 
 ALONG = "along"
 AGAINST = "against"
@@ -58,6 +59,16 @@ class TwoSided:
 @dataclass(frozen=True)
 class CopyTransform:
     transform: object = None
+
+    def copy(self):
+        return self
+
+
+@dataclass(frozen=True)
+class CircularPattern:
+    center: Vec = Vec()
+    axis: Vec = Vec()
+    count: int = 0
 
     def copy(self):
         return self
@@ -210,7 +221,23 @@ class RevolveCommand:
                                  **_drawn(self.document, self.drawing, self.profile)), None
 
 
-class ExtrudeCommand:
+class _Sweep:
+    """An extrude or a cut extrude. Its reach is measured from start, which lies along the sketch's normal."""
+    start = 0.0
+
+    def start_offset(self, distance):
+        self.start = distance
+        return self
+
+
+class ExtrudeCommand(_Sweep):
+    lean = 0.0
+
+    def taper(self, angle):
+        """The angle the walls lean by: the section narrows away from the start when it is positive."""
+        self.lean = math.radians(angle)
+        return self
+
     def __init__(self, document, drawing, profile, extent):
         self.document, self.drawing, self.profile, self.extent = document, drawing, profile, extent
 
@@ -218,7 +245,9 @@ class ExtrudeCommand:
         heights, error = _heights(self.extent)
         if error:
             return None, error
-        return self.document.add("extrude", at, inputs=[], **heights,
+        if self.lean:
+            heights["taper"] = self.lean
+        return self.document.add("extrude", at, inputs=[], start=self.start, **heights,
                                  **_drawn(self.document, self.drawing, self.profile)), None
 
 
@@ -234,7 +263,7 @@ class CutCommand:
         return self.target.document.add("cut", at, inputs=[self.target.number, self.tool.number]), None
 
 
-class CutExtrudeCommand:
+class CutExtrudeCommand(_Sweep):
     def __init__(self, target, drawing, profiles, extent):
         self.target, self.drawing, self.profiles, self.extent = target, drawing, profiles, extent
 
@@ -246,7 +275,7 @@ class CutExtrudeCommand:
             return None, GoError("decad: a body that was used up")
         self.target.used = True
         document = self.target.document
-        return document.add("cutextrude", at, inputs=[self.target.number], **heights,
+        return document.add("cutextrude", at, inputs=[self.target.number], start=self.start, **heights,
                             **_drawn(document, self.drawing, *self.profiles)), None
 
 
@@ -370,6 +399,32 @@ class MirroredCopyCommand:
 
 def mirrored_copy(source, plane):
     return MirroredCopyCommand(source, plane)
+
+
+class PatternCopiesCommand:
+    def __init__(self, source, pattern):
+        self.source, self.pattern = source, pattern
+
+    def do(self, ctx, at=""):
+        """The copies without the source. Each is an operation of its own, which holds its place."""
+        axis, count = self.pattern.axis, self.pattern.count
+        if self.source.used:
+            return None, GoError("decad: a body that was used up")
+        if self.pattern.center != Vec() or count < 2:
+            return None, GoError("decad: only a pattern of two or more round an axis through the origin is supported")
+        out = []
+        for i in range(1, count):
+            turn, error = rotation(axis, 360 * i / count)
+            if error:
+                return None, error
+            out.append(self.source.document.add(
+                "pattern", at, inputs=[self.source.number], count=count, instance=i, matrix=_matrix(turn),
+                axis={"origin": self.pattern.center.list(), "dir": axis.list()}))
+        return out, None
+
+
+def pattern_copies(source, pattern):
+    return PatternCopiesCommand(source, pattern)
 
 
 def loft(document, drawing0, profile0, drawing1, profile1):
