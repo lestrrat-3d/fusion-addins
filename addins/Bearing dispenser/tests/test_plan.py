@@ -7,8 +7,8 @@ import unittest
 from load import gen, records, validate_cases, plan_for
 
 PLAN_LIMIT = 1e-9
-FIELDS = ("kind", "inputs", "output", "frame", "drawing", "sketch", "regions", "axis", "extent", "up", "down", "radius",
-          "shank", "height", "size", "matrix")
+FIELDS = ("kind", "inputs", "output", "frame", "drawing", "sketch", "regions", "axis", "extent", "start", "up", "down",
+          "taper", "radius", "shank", "height", "size", "matrix", "count", "instance")
 
 
 def _turned(edge, at):
@@ -60,7 +60,9 @@ class PlanTest(unittest.TestCase):
         if isinstance(recorded, dict):
             self.assertEqual(sorted(planned), sorted(recorded), where)
             for key in recorded:
-                self.same(planned[key], recorded[key], "%s.%s" % (where, key))
+                # A sketch's own regions are in Go's order in the record and sorted in the plan.
+                theirs = sorted(recorded[key]) if key == "regions" and where.endswith(".sketch") else recorded[key]
+                self.same(planned[key], theirs, "%s.%s" % (where, key))
         elif isinstance(recorded, list):
             self.assertEqual(len(planned), len(recorded), where)
             for i, (a, b) in enumerate(zip(planned, recorded)):

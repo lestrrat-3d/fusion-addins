@@ -179,7 +179,7 @@ class Prism:
         frame = {k: Vec(*v) for k, v in op["frame"].items()}
         self.origin, self.u, self.v = frame["origin"], frame["u"], frame["v"]
         self.normal = self.u.cross(self.v)
-        self.low, self.high = -op["down"], op["up"]
+        self.low, self.high = op["start"] - op["down"], op["start"] + op["up"]
         self.loops = _loops(op)
         self.segments = [s for loop in self.loops if loop[0] == "lines" for s in loop[1]]
         self.circles = [loop for loop in self.loops if loop[0] == "circle"]
@@ -374,7 +374,9 @@ class Loft:
         rings = [self._ring(section) for section in op["sections"]]
         if len(rings) != 2 or len(rings[0]) != len(rings[1]):
             raise ValueError("a loft needs two polygons with as many corners each")
-        low, high = rings
+        self._span(*rings)
+
+    def _span(self, low, high):
         everything = low + high
         middle = Vec()
         for p in everything:
@@ -425,6 +427,27 @@ class Loft:
                 samples += [(centre.add(middle.sub(centre).scale(f)), normal) for f in (0.93, 0.5) + along]
             out.append((Surface("plane", corners[0], normal), samples))
         return out
+
+
+class Tapered(Loft):
+    """An extrude of one convex polygon to one side, whose walls lean by the same angle."""
+
+    def __init__(self, op):
+        ring = self._ring(op)
+        if op["up"] and op["down"]:
+            raise ValueError("a tapered extrude to both sides is not supported")
+        normal = Vec(*op["frame"]["u"]).cross(Vec(*op["frame"]["v"]))
+        reach, outward = op["up"] - op["down"], -abs(op["up"] - op["down"]) * math.tan(op["taper"])
+        sides = [ring[(i + 1) % len(ring)].sub(p).unit().cross(normal) for i, p in enumerate(ring)]
+        if sides[0].dot(ring[2].sub(ring[1])) > 0:
+            sides = [side.scale(-1) for side in sides]
+        near = [p.add(normal.scale(op["start"])) for p in ring]
+        far = []
+        for i, p in enumerate(near):
+            before, after = sides[i - 1], sides[i]
+            far.append(p.add(normal.scale(reach)).add(
+                before.add(after).scale(outward / (1 + before.dot(after)))))
+        self._span(near, far)
 
 
 class Moved:
@@ -652,7 +675,7 @@ def solids(plan):
         if op["kind"] == "revolve":
             out[op["output"]] = Revolved(op)
         elif op["kind"] == "extrude":
-            out[op["output"]] = Prism(op)
+            out[op["output"]] = Tapered(op) if "taper" in op else Prism(op)
         elif op["kind"] == "cut":
             out[op["output"]] = Cut(out[op["inputs"][0]], out[op["inputs"][1]])
         elif op["kind"] == "loft":
@@ -660,7 +683,7 @@ def solids(plan):
         elif op["kind"] == "copy":
             source = out[op["inputs"][0]]
             out[op["output"]] = Moved(source, op["matrix"]) if "matrix" in op else source
-        elif op["kind"] == "transform":
+        elif op["kind"] in ("transform", "pattern"):
             out[op["output"]] = Moved(out[op["inputs"][0]], op["matrix"])
         elif op["kind"] == "intersect":
             out[op["output"]] = Intersection(*(out[n] for n in op["inputs"]))

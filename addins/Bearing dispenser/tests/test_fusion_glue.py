@@ -543,7 +543,9 @@ class Body:
 
 class Component:
     mirror_lists = "both"
-    # What the component still holds; bodies a feature uses up are not taken out here.
+    # The kind of feature that leaves one body too many beside its own.
+    extra_from = None
+    # What the component still holds.
     bRepBodies = property(lambda self: Many(self.bodies))
 
     def __init__(self, log, rims=()):
@@ -564,6 +566,7 @@ class Component:
             moveFeatures=types.SimpleNamespace(createInput2=self.create_move, add=self.add_move),
             removeFeatures=types.SimpleNamespace(add=self.add_remove),
             combineFeatures=types.SimpleNamespace(createInput=self.create_combine, add=self.add_combine),
+            circularPatternFeatures=types.SimpleNamespace(createInput=self.create_pattern, add=self.add_pattern),
             mirrorFeatures=types.SimpleNamespace(createInput=self.create_mirror, add=self.add_mirror),
             chamferFeatures=types.SimpleNamespace(createInput2=self.create_chamfer, add=self.add_chamfer))
 
@@ -605,7 +608,7 @@ class Component:
         op = {"radius": definition.radius * 10, "shank": circle.radius * 10, "height": circle.center.z * 10}
         target = next(body for body in self.bodies if definition.edge in body.edges)
         checks = gen("rt.checks")
-        return self.made("underhead", Body(checks.Union([target.solid, checks.Wedge(op)])))
+        return self.made("underhead", Body(checks.Union([target.solid, checks.Wedge(op)])), target)
 
     def create_mirror(self, entities, plane):
         return types.SimpleNamespace(body=entities[0], plane=plane)
@@ -621,6 +624,23 @@ class Component:
         # Fusion's list is not exactly the new body; the reference allows for a changed or a used one in it too.
         feature.bodies = Many({"both": [source] + feature.bodies, "none": []}[self.mirror_lists])
         return feature
+
+    def create_pattern(self, entities, axis):
+        return types.SimpleNamespace(body=entities[0], axis=axis)
+
+    def add_pattern(self, definition):
+        assert definition.isSymmetric is False and abs(definition.totalAngle - 2 * math.pi) < 1e-12
+        source, count, r3 = definition.body, int(definition.quantity), gen("rt.r3")
+        self.log.append("add pattern")
+        for i in range(1, count):
+            turn, error = r3.rotation(r3.Vec(*AXES[definition.axis]), 360 * i / count)
+            assert error is None
+            body = Body(gen("rt.checks").Moved(source.solid, gen("rt.decad")._matrix(turn)))
+            body.rims = self.rims
+            self.bodies.append(body)
+        made = self.bodies[1 - count:]
+        self.leave_extra("pattern", made[0])
+        return types.SimpleNamespace(bodies=Many([source] + made), errorOrWarningMessage="")
 
     def create_chamfer(self):
         definition = types.SimpleNamespace()
@@ -643,13 +663,19 @@ class Component:
         offset = sum(a * b for a, b in zip(pieces[0]["a"], normal))
         solid = gen("rt.checks").Chamfered(target.solid, {"normal": normal, "offset": offset,
                                                           "size": definition.size * 10, "edges": pieces})
-        return self.made("chamfer", Body(solid))
+        return self.made("chamfer", Body(solid), target)
 
-    def made(self, kind, body):
+    def made(self, kind, body, *used):
+        """Files the body a feature made and takes out the ones it used up."""
         self.log.append("add %s" % kind)
         body.rims = self.rims
-        self.bodies.append(body)
+        self.bodies = [other for other in self.bodies if other not in used] + [body]
+        self.leave_extra(kind, body)
         return types.SimpleNamespace(bodies=Many([body]), errorOrWarningMessage="")
+
+    def leave_extra(self, kind, body):
+        if kind == self.extra_from:
+            self.bodies.append(Body(gen("rt.checks").Moved(body.solid, dict(UNMOVED, t=[500.0, 0.0, 0.0]))))
 
     def create_revolve(self, profile, axis, kind):
         self.log.append("revolve about %s" % axis)
@@ -678,13 +704,14 @@ class Component:
         turned = gen("rt.checks").Revolved(op)
         if definition.operation == "cut":
             target, = definition.participantBodies
-            return self.made("cutrevolve", Body(gen("rt.checks").Cut(target.solid, turned)))
+            return self.made("cutrevolve", Body(gen("rt.checks").Cut(target.solid, turned)), target)
         return self.made("revolve", Body(turned))
 
     def create_extrude(self, profile, kind):
-        definition = types.SimpleNamespace(profile=profile, operation=kind)
+        definition = types.SimpleNamespace(profile=profile, operation=kind, startExtent=0.0, taper=0.0)
 
-        def one_side(extent, direction):
+        def one_side(extent, direction, taper=0.0):
+            definition.taper = taper
             definition.up, definition.down = {"positive": (extent, 0.0), "negative": (0.0, extent)}[direction]
             return True
 
@@ -696,11 +723,14 @@ class Component:
         return definition
 
     def add_extrude(self, definition):
-        op = dict(operation(definition.profile), up=definition.up * 10, down=definition.down * 10)
-        prism = gen("rt.checks").Prism(op)
+        op = dict(operation(definition.profile), up=definition.up * 10, down=definition.down * 10,
+                  start=definition.startExtent * 10)
+        # Fusion's positive angle widens the section, the plan's narrows it.
+        prism = (gen("rt.checks").Tapered(dict(op, taper=-definition.taper)) if definition.taper
+                 else gen("rt.checks").Prism(op))
         if definition.operation == "cut":
             target, = definition.participantBodies
-            return self.made("cutextrude", Body(gen("rt.checks").Cut(target.solid, prism)))
+            return self.made("cutextrude", Body(gen("rt.checks").Cut(target.solid, prism)), target)
         return self.made("extrude", Body(prism))
 
     def create_loft(self, kind):
@@ -724,10 +754,12 @@ class Component:
         return definition
 
     def add_move(self, definition):
-        return self.made("transform", Body(gen("rt.checks").Moved(definition.body.solid, definition.matrix)))
+        return self.made("transform", Body(gen("rt.checks").Moved(definition.body.solid, definition.matrix)),
+                         definition.body)
 
     def add_remove(self, body):
         self.log.append("add remove")
+        self.bodies.remove(body)
         return True
 
     def create_combine(self, target, tools):
@@ -735,14 +767,15 @@ class Component:
 
     def add_combine(self, definition):
         checks, solid = gen("rt.checks"), definition.target.solid
+        used = [definition.target] + list(definition.tools)
         if definition.operation == "cut":
             for tool in definition.tools:
                 solid = checks.Cut(solid, tool.solid)
-            return self.made("cut", Body(solid))
+            return self.made("cut", Body(solid), *used)
         if definition.operation == "intersect":
             tool, = definition.tools
-            return self.made("intersect", Body(checks.Intersection(solid, tool.solid)))
-        return self.made("union", Body(checks.Union([solid] + [tool.solid for tool in definition.tools])))
+            return self.made("intersect", Body(checks.Intersection(solid, tool.solid)), *used)
+        return self.made("union", Body(checks.Union([solid] + [tool.solid for tool in definition.tools])), *used)
 
 
 UNMOVED = {"x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1], "t": [0, 0, 0]}
@@ -796,6 +829,7 @@ def load_build(log):
         AlignedDimensionOrientation="aligned", HorizontalDimensionOrientation="horizontal",
         VerticalDimensionOrientation="vertical")
     fusion.PointContainment = types.SimpleNamespace(PointInsidePointContainment=0, PointOutsidePointContainment=2)
+    fusion.OffsetStartDefinition = types.SimpleNamespace(create=lambda value: value)
     fusion.DistanceExtentDefinition = types.SimpleNamespace(create=lambda value: value)
     fusion.ExtentDirections = types.SimpleNamespace(PositiveExtentDirection="positive",
                                                      NegativeExtentDirection="negative")
@@ -827,10 +861,10 @@ class FusionGlueTest(unittest.TestCase):
         self.values = records()[0]["params"]
         self.plan, self.expected = plan_for(self.values)
 
-    def finished_all(self, plan=None, expected=None):
+    def finished_all(self, plan=None, expected=None, report=None):
         """Builds and returns every finished body, with the volume a stand-in cannot work out filled in."""
         plan, expected = plan or self.plan, expected or self.expected
-        built = self.build.build(design(self.log, plan), plan)
+        built = self.build.build(design(self.log, plan), plan, report=report)
         out = [built[entry["body"]] for entry in plan["bodies"]]
         for body, wanted in zip(out, expected):
             if not isinstance(body.solid, gen("rt.checks").Revolved) and "volume" in wanted:
@@ -841,17 +875,19 @@ class FusionGlueTest(unittest.TestCase):
         return self.finished_all(plan, expected)[0]
 
     def test_builds_and_passes_its_checks(self):
-        for body, wanted in zip(self.finished_all(), self.expected):
+        report = sys.modules[NAME + ".commands.constrain"].Report()
+        for body, wanted in zip(self.finished_all(report=report), self.expected):
             self.assertIn("relative=", self.build.check(body, wanted))
+        self.assertEqual(report.problems, [])
         self.assertEqual([entry[4:] for entry in self.log if entry.startswith("add ")],
                          [kind for op in self.plan["ops"] for kind in self.features_of(op)])
 
     @staticmethod
     def features_of(op):
-        """A placed copy is a copy and a move; a move that moves nothing is no feature."""
+        """A placed copy is a copy and a move; a move that moves nothing is no feature. One pattern makes every copy."""
         if op["kind"] == "copy":
             return ["copy"] + (["transform"] if op.get("matrix", UNMOVED) != UNMOVED else [])
-        return [] if op.get("matrix") == UNMOVED else [op["kind"]]
+        return [] if op.get("matrix") == UNMOVED or op.get("instance", 1) > 1 else [op["kind"]]
 
     def test_a_shared_sketch_is_drawn_once_in_each_component(self):
         owner, wanted = self.build.owners(self.plan), 0
@@ -870,7 +906,7 @@ class FusionGlueTest(unittest.TestCase):
         def step(width=3.0, held=None, height=0.0):
             points = [[0.0, 0.0], [1.0, 1.0], [width, 1.0], [width, 2.0], [1.0, 2.0]]
             at = [[kind, 0, i, points[i][k]] for i in range(1, 5) for k, kind in enumerate("hv")]
-            return {"kind": "extrude", "drawing": 1, "up": 2.0, "down": 0.0, "regions": [[[0, 1, 2, 3], []]],
+            return {"kind": "extrude", "drawing": 1, "start": 0.0, "up": 2.0, "down": 0.0, "regions": [[[0, 1, 2, 3], []]],
                     "frame": {"origin": [0.0, 0.0, height], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
                     "sketch": {"points": points, "constraints": held or at, "regions": [[[0, 1, 2, 3], []]],
                                "curves": [["line", i, i % 4 + 1, False] for i in range(1, 5)]}}
@@ -927,6 +963,25 @@ class FusionGlueTest(unittest.TestCase):
                         if wanted.get("faces"):
                             with self.assertRaisesRegex(self.build.BuildError, "no face at Y"):
                                 self.build.check_faces(self.finished_all(wrong)[number], wanted["faces"])
+
+    def test_a_body_too_many_is_reported(self):
+        """Each feature makes the right bodies and one more. The planned bodies pass, so only the count can tell."""
+        owner = self.build.owners(self.plan)
+        self.addCleanup(setattr, Component, "extra_from", None)
+        for kind in ("pattern", "mirror", self.plan["ops"][0]["kind"]):
+            steps = [op for op in self.plan["ops"] if op["kind"] == kind and op.get("instance", 1) == 1]
+            if not steps:
+                continue
+            with self.subTest(kind):
+                Component.extra_from = kind
+                report = sys.modules[NAME + ".commands.constrain"].Report()
+                for body, wanted in zip(self.finished_all(report=report), self.expected):
+                    self.assertIn("relative=", self.build.check(body, wanted))
+                names, extra = [entry["component"] for entry in self.plan["bodies"]], {}
+                for op in steps:
+                    extra[owner[op["output"]]] = extra.get(owner[op["output"]], 0) + 1
+                self.assertEqual(sorted(report.problems), sorted("%s holds %d bodies, planned %d" % (
+                    name, names.count(name) + more, names.count(name)) for name, more in extra.items()))
 
     def test_reports_the_step_that_failed(self):
         plan = dict(self.plan, ops=[dict(self.plan["ops"][0], kind="no such step")] + self.plan["ops"][1:])
@@ -1088,8 +1143,8 @@ class RoundFaceTest(unittest.TestCase):
 
         def prism(low, high, points, curves, region):
             return checks.Prism({"frame": {"origin": [0, 0, low], "u": [1, 0, 0], "v": [0, 1, 0]},
-                                 "up": high - low, "down": 0.0, "sketch": {"points": points, "curves": curves},
-                                 "regions": [[region, []]]})
+                                 "start": 0.0, "up": high - low, "down": 0.0,
+                                 "sketch": {"points": points, "curves": curves}, "regions": [[region, []]]})
 
         def box(low, high, half):
             corners = [[-half, -half], [half, -half], [half, half], [-half, half]]
@@ -1331,6 +1386,32 @@ class FailureMessageTest(unittest.TestCase):
         self.assertFalse(self.args.executeFailed)
         shown, = self.command.ui.shown
         self.assertIn("sketch 1 for x.go:1: not fully constrained", shown)
+
+    def test_a_body_too_many_is_shown(self):
+        """The whole build, where the last component ends up with one body more than planned."""
+        plan, expected = plan_for(records()[0]["params"])
+        name = plan["bodies"][-1]["component"]
+        planned = sum(entry["component"] == name for entry in plan["bodies"])
+        self.command.entry = types.SimpleNamespace(plan=lambda values: (plan, expected))
+        self.enterContext(unittest.mock.patch.object(self.command.build, "check"))
+        self.command.app.activeProduct = design(self.log, plan)
+        self.command.execute(self.args)
+        self.assertEqual(self.command.ui.shown, [])
+        made, step = [], self.command.build._step
+
+        def one_more(where, components, bodies, owner, op, report):
+            step(where, components, bodies, owner, op, report)
+            if owner == name and not made:
+                made.append(Body(bodies[op["output"]].solid))
+                components[owner].bodies.append(made[0])
+
+        self.command.app.activeProduct = design(self.log, plan)
+        with unittest.mock.patch.object(self.command.build, "_step", one_more):
+            self.command.execute(self.args)
+        self.assertFalse(self.args.executeFailed)
+        shown, = self.command.ui.shown
+        self.assertIn("built and kept", shown)
+        self.assertIn("%s holds %d bodies, planned %d" % (name, planned + 1, planned), shown)
 
     def test_every_wrong_body_is_named(self):
         def check(body, wanted, label):

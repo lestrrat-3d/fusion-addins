@@ -6,7 +6,7 @@ A two-lane honeycomb-wall dispenser for 605 to 608 bearings. The author of decad
 
 ## Gallery revision
 
-The add-in translates `models/bearingdispenser` at gallery revision `5442830b5ca0870ba50c3c925dbc26567a369688`.
+The add-in translates `models/bearingdispenser` at gallery revision `71a20eee810ef437fdfa4bbb257748e447f6b1a7`.
 
 ## Install
 

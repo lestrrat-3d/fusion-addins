@@ -11,7 +11,7 @@ def rounded_plate(wall):
     """A plate 10 x 10 x 2 whose corner at (10, 10) has a radius of 1, and a wall that starts at x = wall and rises
     from it. Past the corner's start at x = 9 the wall's side cuts the top's edge and round a hair apart."""
     def op(points, curves, origin, height):
-        return {"kind": "extrude", "at": "test", "up": height, "down": 0.0, "regions": [[list(range(len(curves))), []]],
+        return {"kind": "extrude", "at": "test", "up": height, "down": 0.0, "start": 0.0, "regions": [[list(range(len(curves))), []]],
                 "frame": {"origin": origin, "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
                 "sketch": {"points": points, "curves": curves, "constraints": [], "regions": []}}
 
@@ -51,7 +51,7 @@ class SpanTest(unittest.TestCase):
         checks, point = gen("rt.checks"), gen("rt.r3").Vec
         curves = [["line", i, (i + 1) % 4, False] for i in range(4)] + [["circle", 4, 1.0]]
         prism = checks.Prism({
-            "up": 3.0, "down": 2.0, "regions": [[[0, 1, 2, 3], []], [[4], []]],
+            "up": 3.0, "down": 2.0, "start": 0.0, "regions": [[[0, 1, 2, 3], []], [[4], []]],
             "frame": {"origin": [0.0, 0.0, 10.0], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
             "sketch": {"points": [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [6.0, 1.0]], "curves": curves}})
         for x, inside in ((1.0, True), (3.5, False), (6.0, True), (7.5, False)):
@@ -60,6 +60,37 @@ class SpanTest(unittest.TestCase):
                     self.assertEqual(prism.inside(point(x, 1.0, z)), inside and within)
         flat = {round(s.origin.z, 9) for s, _ in prism.patches() if s.kind == "plane" and abs(s.axis.z) == 1.0}
         self.assertEqual(flat, {8.0, 13.0})
+
+
+    def test_a_start_away_from_the_sketch(self):
+        checks, point = gen("rt.checks"), gen("rt.r3").Vec
+        prism = checks.Prism({
+            "start": -4.0, "up": 2.5, "down": 0.0, "regions": [[[0], []]],
+            "frame": {"origin": [0.0, 0.0, 10.0], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
+            "sketch": {"points": [[0.0, 0.0]], "curves": [["circle", 0, 1.0]]}})
+        for z, within in ((5.9, False), (6.1, True), (8.4, True), (8.6, False), (10.1, False)):
+            with self.subTest(z=z):
+                self.assertEqual(prism.inside(point(0.2, 0.1, z)), within)
+
+
+    def test_a_tapered_extrude_leans_from_its_start(self):
+        """Up or down from the start, the section narrows by 45 degrees, or widens with the opposite angle."""
+        checks, point = gen("rt.checks"), gen("rt.r3").Vec
+        for order in ((0, 1, 2, 3), (3, 2, 1, 0)):
+            for up, down in ((1.0, 0.0), (0.0, 1.0)):
+                for angle, half in ((math.pi / 4, 2.0), (-math.pi / 4, 4.0)):
+                    with self.subTest(order=order, up=up, angle=angle):
+                        solid = checks.Tapered({
+                            "start": 5.0, "up": up, "down": down, "taper": angle, "regions": [[[0, 1, 2, 3], []]],
+                            "frame": {"origin": [0.0, 0.0, 10.0], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
+                            "sketch": {"points": [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]],
+                                       "curves": [["line", order[i], order[(i + 1) % 4], False] for i in range(4)]}})
+                        far = 15.0 + up - down
+                        self.assertAlmostEqual(solid.box[1].x, max(3.0, half))
+                        for z, reach in ((15.0 + 0.001 * (far - 15.0), 3.0), (15.0 + 0.999 * (far - 15.0), half)):
+                            self.assertTrue(solid.inside(point(reach - 0.01, 0.3, z)))
+                            self.assertFalse(solid.inside(point(reach + 0.01, 0.3, z)))
+                        self.assertFalse(solid.inside(point(0.0, 0.0, 15.0 - 0.01 * (far - 15.0))))
 
 
 if __name__ == "__main__":

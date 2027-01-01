@@ -21,7 +21,7 @@ AXIS_LENGTH = 10.0  # mm
 
 
 class Report:
-    """What every sketch of one build came to."""
+    """What every sketch of one build came to. problems also takes what is wrong with a whole component."""
 
     def __init__(self):
         self.sketches = self.full = 0

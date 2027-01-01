@@ -156,7 +156,7 @@ class ArcRuleTest(unittest.TestCase):
                         drawing = rebuilt(data)
                         self.assertEqual(drawing.problem(), "")
                         self.assertEqual(sorted(sketch.region_key(r.outer, r.holes) for r in drawing.profiles()),
-                                         [sketch.region_key(*r) for r in data["regions"]])
+                                         sorted(sketch.region_key(*r) for r in data["regions"]))
 
     def test_missing_distance(self):
         self.refused(lambda s, d, p: d.constraints.remove(next(c for c in d.constraints if c.data()[:3] == [

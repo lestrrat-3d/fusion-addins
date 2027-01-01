@@ -10,7 +10,7 @@ import adsk.fusion
 
 from ..lib import addinkit as futil
 from ..lib.gen.rt.checks import Surface
-from ..lib.gen.rt.r3 import Vec
+from ..lib.gen.rt.r3 import Transform, Vec
 from . import constrain
 
 SURFACE_LIMIT = 0.002  # mm
@@ -227,24 +227,34 @@ def _operation(target):
 
 
 def _reach(drawing, op):
-    """How far the extrude goes along the Fusion sketch's normal and against it, in mm. That normal can be the opposite
-    of the plan's: Fusion chooses which way a sketch's axes run."""
+    """Where the extrude starts on the Fusion sketch's normal, and how far it goes along that normal and against it, in
+    mm. That normal can be the opposite of the plan's: Fusion chooses which way a sketch's axes run."""
     frame = {k: Vec(*v) for k, v in op["frame"].items()}
     above = frame["origin"].add(frame["u"].cross(frame["v"]).unit())
     up = require(drawing.modelToSketchSpace(point3d(above)), "find the sketch's normal").z > 0
-    return (op["up"], op["down"]) if up else (op["down"], op["up"])
+    return (op["start"], op["up"], op["down"]) if up else (-op["start"], op["down"], op["up"])
 
 
-def _set_extent(definition, along, against):
+def _set_extent(definition, start, along, against, taper=0.0):
     def side(distance):
         return adsk.fusion.DistanceExtentDefinition.create(adsk.core.ValueInput.createByReal(distance / 10))
 
+    if taper and along and against:
+        raise BuildError("a tapered extrude to both sides is not supported")
+    if start and along and against:
+        # One side from the lower end, so a start offset never meets an extent to both sides.
+        start, along, against = start - against, along + against, 0.0
+    if start:
+        definition.startExtent = adsk.fusion.OffsetStartDefinition.create(
+            adsk.core.ValueInput.createByReal(start / 10))
     if along and against:
         require(definition.setTwoSidesExtent(side(along), side(against)), "set the distances")
         return
     directions = adsk.fusion.ExtentDirections
+    # Fusion widens the section where the plan's angle narrows it.
+    lean = [adsk.core.ValueInput.createByReal(-taper)] if taper else []
     require(definition.setOneSideExtent(side(along or against), directions.PositiveExtentDirection if along
-                                        else directions.NegativeExtentDirection), "set the distance")
+                                        else directions.NegativeExtentDirection, *lean), "set the distance")
 
 
 def extrude(component, op, report, target=None):
@@ -255,7 +265,7 @@ def extrude(component, op, report, target=None):
                          "define extrude")
     if target:
         definition.participantBodies = [target]
-    _set_extent(definition, *_reach(drawing, op))
+    _set_extent(definition, *_reach(drawing, op), op.get("taper", 0.0))
     feature = require(features.add(definition), "extrude")
     body = only_body(feature, "extruded")
     drawing.isLightBulbOn = False
@@ -355,13 +365,38 @@ def mirror(component, source, frame, report):
     definition = require(features.createInput(entities, origin_plane(component, frame, report)), "define mirror")
     definition.isCombine = False
     feature = require(features.add(definition), "mirror")
+    return _only_fit(component, wanted, "mirrored", "Fusion lists %d for the mirror. %s" % (
+        feature.bodies.count, feature.errorOrWarningMessage))
+
+
+def _only_fit(component, wanted, what, note):
+    """The one body of the component with these corners or round edges."""
     bodies = items(component.bRepBodies)
     found = [body for body in bodies if _same_marks(_marks(body), wanted)]
     if len(found) != 1:
-        raise BuildError("find the mirrored body failed: %d of the component's %d bodies fit, and Fusion lists %d for "
-                         "the mirror. %s" % (len(found), len(bodies), feature.bodies.count,
-                                             feature.errorOrWarningMessage))
+        raise BuildError("find the %s body failed: %d of the component's %d bodies fit. %s" % (
+            what, len(found), len(bodies), note))
     return found[0]
+
+
+def pattern(component, source, op):
+    """One copy of a circular pattern. The plan has a step for each; the first makes the feature, with all of them."""
+    motion = Transform(*(Vec(*op["matrix"][k]) for k in ("x", "y", "z", "t")))
+    marks = require(_marks(source), "read the corners and round edges of the body to repeat")
+    wanted = [(motion.apply(p), radius) for p, radius in marks]
+    if _same_marks(marks, wanted):
+        raise BuildError("the turned body looks like its source, so it cannot be told from it")
+    if op["instance"] == 1:
+        entities = adsk.core.ObjectCollection.create()
+        require(entities.add(source), "collect the body")
+        features = component.features.circularPatternFeatures
+        axis = require(origin_axis(component, op["axis"]), "find an origin axis for the pattern")
+        definition = require(features.createInput(entities, axis), "define pattern")
+        definition.quantity = adsk.core.ValueInput.createByReal(op["count"])
+        definition.totalAngle = adsk.core.ValueInput.createByReal(2 * math.pi)
+        definition.isSymmetric = False
+        require(features.add(definition), "pattern")
+    return _only_fit(component, wanted, "repeated", "It is number %d of %d." % (op["instance"] + 1, op["count"]))
 
 
 def _cast(kind, geometry):
@@ -520,7 +555,9 @@ def build(design, plan, failures=None, report=None):
     """Runs the plan and returns the body of each finished body number.
 
     A step that fails ends the build. With a list for failures it goes there instead, and only the rest of its component
-    is left out, so that one run shows what is wrong in every component. report is a constrain.Report to fill.
+    is left out, so that one run shows what is wrong in every component. report is a constrain.Report to fill. A finished
+    component with more or fewer bodies than planned is one of its problems: a feature such as a pattern may leave a body
+    that no step uses, and the checks of the planned bodies cannot see it.
     """
     report = report or constrain.Report()
     if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
@@ -547,8 +584,11 @@ def build(design, plan, failures=None, report=None):
             stopped.add(name)
     report.finish()
     for name, component in components.items():
-        futil.log("%s holds %d bodies, planned %d" % (
-            name, component.bRepBodies.count, sum(b["component"] == name for b in plan["bodies"])), force_console=True)
+        held, planned = component.bRepBodies.count, sum(b["component"] == name for b in plan["bodies"])
+        text = "%s holds %d bodies, planned %d" % (name, held, planned)
+        futil.log(text, force_console=True)
+        if held != planned and name not in stopped:
+            report.problems.append(text)
     return bodies
 
 
@@ -579,6 +619,8 @@ def _step(design, components, bodies, name, op, report):
             body = move(components[name], body, op["matrix"])
     elif op["kind"] == "mirror":
         body = mirror(components[name], bodies[op["inputs"][0]], op["frame"], report)
+    elif op["kind"] == "pattern":
+        body = pattern(components[name], bodies[op["inputs"][0]], op)
     elif op["kind"] == "chamfer":
         body = chamfer(components[name], bodies.pop(op["inputs"][0]), op)
     elif op["kind"] == "transform":

@@ -25,6 +25,7 @@ foot_sink = 0.01
 knob_apothem = 10.37
 flat_top = 0
 point_top = 1
+faces = 6
 max_span = 1000.0
 step = 0.25
 
@@ -201,119 +202,89 @@ class builder:
     def __eq__(self, other):
         return self.doc == other.doc and self.world == other.world and self.sketches == other.sketches
 
-    def knob(b, ctx, turn):
-        # features/hsw/knob.go:16
-        low, low_profile, err = b.hexagon(ctx, -0.01, 10.36, turn, "root base")
+    def knob(b, ctx):
+        # features/hsw/knob.go:18
+        body, err = b.plug(ctx)
         if (err is not None):
             return None, err
-        high, high_profile, err = b.hexagon(ctx, root_chamfer, 9.85, turn, "root top")
-        if (err is not None):
-            return None, err
-        root, err = decad.loft(b.doc, low, low_profile, high, high_profile).do(ctx, at="features/hsw/knob.go:27")
-        if (err is not None):
-            return None, gofmt.errorf("hsw: loft root: %w", err)
-        s, profile, err = b.hexagon(ctx, root_chamfer, 9.85, turn, "body")
-        if (err is not None):
-            return None, err
-        body, err = decad.extrude(b.doc, s, profile, decad.Distance(d=units.millimeters(7.0), dir=decad.ALONG)).do(ctx, at="features/hsw/knob.go:35")
-        if (err is not None):
-            return None, gofmt.errorf("hsw: extrude body: %w", err)
-        body, err = decad.union(root, body).do(ctx, at="features/hsw/knob.go:40")
-        if (err is not None):
-            return None, gofmt.errorf("hsw: join root: %w", err)
-        bore, err = b.sketch_on(b.world.xy(), -1.0)
-        if (err is not None):
-            return None, err
-        bore.add_constraint(sketch.new_radius(bore.create_circle(bore.origin(), bore_radius), bore_radius))
-        tool, err = b.extrude(ctx, bore, 9.5, "bore")
-        if (err is not None):
-            return None, err
-        body, err = decad.cut(body, tool).do(ctx, at="features/hsw/knob.go:53")
-        if (err is not None):
-            return None, gofmt.errorf("hsw: cut bore: %w", err)
-        window, err = b.window(ctx)
-        if (err is not None):
-            return None, err
-        slot, err = b.slot(ctx)
+        body, err = b.cut_strips(ctx, body)
         if (err is not None):
             return None, err
         catch, err = b.catch(ctx)
         if (err is not None):
             return None, err
-        for k in range(6):
-            angle = ((turn - 1.5707963267948966) + rt.fdiv((float(k) * gomath.PI), 3.0))
-            rot, err_2 = r3.rotation(r3.Vec(z=1.0), units.degrees(gomath.round_half_away(rt.fdiv((angle * 180.0), gomath.PI))))
-            if (err_2 is not None):
-                return None, gofmt.errorf("hsw: turn face %d: %w", k, err_2)
-            for step in [rt.Record(source=window, add=False, what="window"), rt.Record(source=slot, add=False, what="slot"), rt.Record(source=catch, add=True, what="catch")]:
-                step = step.copy()
-                part, err_3 = placed(ctx, step.source, rot)
-                if (err_3 is not None):
-                    return None, gofmt.errorf("hsw: place %s %d: %w", step.what, k, err_3)
-                if step.add:
-                    body, err_3 = decad.union(body, part).do(ctx, at="features/hsw/knob.go:86")
-                else:
-                    body, err_3 = decad.cut(body, part).do(ctx, at="features/hsw/knob.go:88")
-                if (err_3 is not None):
-                    return None, gofmt.errorf("hsw: apply %s %d: %w", step.what, k, err_3)
-        for source in [window, slot, catch]:
-            err_4 = decad.remove(source).do(ctx, at="features/hsw/knob.go:96")
-            if (err_4 is not None):
-                return None, gofmt.errorf("hsw: remove tool: %w", err_4)
+        others, err = decad.pattern_copies(catch, decad.CircularPattern(axis=r3.Vec(z=1.0), count=faces)).do(ctx, at="features/hsw/knob.go:30")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: repeat catch: %w", err)
+        body, err = decad.union(*([body, catch] + list(others))).do(ctx, at="features/hsw/knob.go:34")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: join catches: %w", err)
         return body, None
 
-    def window(b, ctx):
-        # features/hsw/knob.go:113
-        s, err = b.sketch_on(b.world.xy(), window_bottom)
+    def plug(b, ctx):
+        # features/hsw/knob.go:42
+        s, profile, err = b.hexagon(ctx, 0.0, 9.85, 1.5707963267948966, "hexagon")
         if (err is not None):
             return None, err
-        o = s.origin()
-        def local_func(x, y):
-            p = s.create_point(x, y)
-            s.add_constraint(sketch.new_horizontal_distance(o, p, x), sketch.new_vertical_distance(o, p, y))
-            return p
-        at = local_func
-        outer_left, outer_right = at(-3.0, 11.37), at(3.0, 11.37)
-        left_top, right_top = arc_end(s, -3.0, 8.85, False), arc_end(s, 3.0, 8.85, False)
-        left_low, right_low = arc_end(s, -2.4, 8.25, True), arc_end(s, 2.4, 8.25, True)
-        left = s.create_arc(at(-2.4, 8.85), left_top, left_low)
-        right = s.create_arc(at(2.4, 8.85), right_low, right_top)
-        s.create_line(outer_left, left_top)
-        s.create_line(left_low, right_low)
-        s.create_line(right_top, outer_right)
-        s.create_line(outer_right, outer_left)
-        s.add_constraint(sketch.new_radius(left, 0.6), sketch.new_radius(right, 0.6))
-        return b.extrude(ctx, s, 1.0, "window")
+        start = units.millimeters(root_chamfer)
+        body, err = decad.extrude(b.doc, s, profile, up(7.0)).start_offset(start).do(ctx, at="features/hsw/knob.go:48")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: extrude body: %w", err)
+        root, err = decad.extrude(b.doc, s, profile, decad.Distance(d=units.millimeters(0.51), dir=decad.AGAINST)).start_offset(start).taper(units.degrees(-45.0)).do(ctx, at="features/hsw/knob.go:52")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: extrude root: %w", err)
+        body, err = decad.union(root, body).do(ctx, at="features/hsw/knob.go:58")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: join root: %w", err)
+        return body, None
 
-    def slot(b, ctx):
-        # features/hsw/knob.go:139
-        s, err = b.sketch_on(b.world.xy(), 4.98)
+    def cut_strips(b, ctx, body):
+        # features/hsw/knob.go:65
+        under, err = b.sketch_on(b.world.xy(), 0.0)
         if (err is not None):
             return None, err
-        o = s.origin()
-        def local_func(u):
-            p = s.create_point(u, 8.65)
-            s.add_constraint(sketch.new_horizontal_distance(o, p, u), sketch.new_vertical_distance(o, p, 8.65))
-            return p
-        center = local_func
-        low_left, low_right = arc_end(s, -3.6, slot_inner, True), arc_end(s, 3.6, slot_inner, True)
-        top_left, top_right = arc_end(s, -3.6, slot_outer, True), arc_end(s, 3.6, slot_outer, True)
-        s.create_line(low_left, low_right)
-        right = s.create_arc(center(3.6), low_right, top_right)
-        s.create_line(top_right, top_left)
-        left = s.create_arc(center(-3.6), top_left, low_left)
-        s.add_constraint(sketch.new_radius(left, 0.4), sketch.new_radius(right, 0.4))
-        return b.extrude(ctx, s, 3.52, "slot")
+        bore = under.create_circle(under.origin(), bore_radius)
+        under.add_constraint(sketch.new_radius(bore, bore_radius))
+        for k in range(faces):
+            outline(under, window(), k)
+        profiles, err = b.finish(ctx, under, 7, "bore and windows")
+        if (err is not None):
+            return None, err
+        hole, windows = [], []
+        for p in profiles:
+            if (p.entities[0] is bore):
+                hole = (hole + [p])
+                continue
+            windows = (windows + [p])
+        through = decad.TwoSided(one=decad.DistanceSide(d=units.millimeters(8.5)), two=decad.DistanceSide(d=units.millimeters(1.0)))
+        body, err = decad.cut_extrude(body, under, hole, through).do(ctx, at="features/hsw/knob.go:90")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: cut bore: %w", err)
+        body, err = decad.cut_extrude(body, under, windows, up(1.0)).start_offset(units.millimeters(window_bottom)).do(ctx, at="features/hsw/knob.go:93")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: cut windows: %w", err)
+        behind, err = b.sketch_on(b.world.xy(), 0.0)
+        if (err is not None):
+            return None, err
+        for k_2 in range(faces):
+            outline(behind, slot(), k_2)
+        slots, err = b.finish(ctx, behind, faces, "slots")
+        if (err is not None):
+            return None, err
+        body, err = decad.cut_extrude(body, behind, slots, up(3.52)).start_offset(units.millimeters(4.98)).do(ctx, at="features/hsw/knob.go:109")
+        if (err is not None):
+            return None, gofmt.errorf("hsw: cut slots: %w", err)
+        return body, None
 
     def catch(b, ctx):
-        # features/hsw/knob.go:163
+        # features/hsw/knob.go:133
         side, err = b.prism(ctx, b.world.yz(), -1.5, 3.0, [Point(u=9.5, v=strip_bottom), Point(u=9.85, v=strip_bottom), Point(u=catch_reach, v=catch_flat_from), Point(u=catch_reach, v=catch_flat_to), Point(u=9.85, v=catch_top), Point(u=9.5, v=catch_top)], "catch side")
         if (err is not None):
             return None, err
-        trim, err = b.prism(ctx, b.world.xy(), window_bottom, 3.5, [Point(u=-1.5, v=9.4), Point(u=1.5, v=9.4), Point(u=1.5, v=9.85), Point(u=0.95, v=10.4), Point(u=-0.95, v=10.4), Point(u=-1.5, v=9.85)], "catch ends")
+        trim, err = b.prism(ctx, b.world.xy(), 0.0, knob_length, [Point(u=-1.5, v=9.4), Point(u=1.5, v=9.4), Point(u=1.5, v=9.85), Point(u=0.95, v=10.4), Point(u=-0.95, v=10.4), Point(u=-1.5, v=9.85)], "catch ends")
         if (err is not None):
             return None, err
-        out, err = decad.intersect(side, trim).do(ctx, at="features/hsw/knob.go:178")
+        out, err = decad.intersect(side, trim).do(ctx, at="features/hsw/knob.go:149")
         if (err is not None):
             return None, gofmt.errorf("hsw: trim catch: %w", err)
         return out, None
@@ -331,7 +302,7 @@ class builder:
             return None, gofmt.errorf("hsw: create sketch: %w", err_2)
         return s, None
 
-    def finish(b, ctx, s, what):
+    def finish(b, ctx, s, count, what):
         # features/hsw/sketch.go:37
         _, err = s.solve(ctx)
         if (err is not None):
@@ -339,55 +310,64 @@ class builder:
         err_2 = sketchcheck.verify_fully_constrained(ctx, s)
         if (err_2 is not None):
             return None, gofmt.errorf("hsw: verify %s sketch: %w", what, err_2)
-        chosen = None
-        for c in s.profiles():
-            if (not c.valid):
-                continue
-            if (chosen is not None):
-                return None, gofmt.errorf("hsw: %s sketch: several valid profiles", what)
-            chosen = c
-        if (chosen is None):
-            return None, gofmt.errorf("hsw: %s sketch: no valid profile", what)
+        profiles = s.profiles()
+        if (len(profiles) != count):
+            return None, gofmt.errorf("hsw: %s sketch: %d profiles, want %d", what, len(profiles), count)
+        for p in profiles:
+            if ((not p.valid) or (len(p.holes) != 0)):
+                return None, gofmt.errorf("hsw: %s sketch: a profile is not a plain region", what)
         b.sketches = (b.sketches + [s])
-        return chosen, None
+        return profiles, None
 
-    def extrude(b, ctx, s, height, what):
-        # features/hsw/sketch.go:61
-        profile, err = b.finish(ctx, s, what)
+    def prism(b, ctx, base, start, height, corners, what):
+        # features/hsw/sketch.go:70
+        s, err = b.sketch_on(base, 0.0)
         if (err is not None):
             return None, err
-        body, err = decad.extrude(b.doc, s, profile, decad.Distance(d=units.millimeters(height), dir=decad.ALONG)).do(ctx, at="features/hsw/sketch.go:66")
+        polygon(s, corners)
+        profiles, err = b.finish(ctx, s, 1, what)
+        if (err is not None):
+            return None, err
+        body, err = decad.extrude(b.doc, s, profiles[0], up(height)).start_offset(units.millimeters(start)).do(ctx, at="features/hsw/sketch.go:81")
         if (err is not None):
             return None, gofmt.errorf("hsw: extrude %s: %w", what, err)
         return body, None
 
-    def prism(b, ctx, base, offset, height, corners, what):
-        # features/hsw/sketch.go:85
-        s, err = b.sketch_on(base, offset)
-        if (err is not None):
-            return None, err
-        polygon(s, corners)
-        return b.extrude(ctx, s, height, what)
-
     def hexagon(b, ctx, z, apothem, turn, what):
-        # features/hsw/sketch.go:96
+        # features/hsw/sketch.go:94
         s, err = b.sketch_on(b.world.xy(), z)
         if (err is not None):
             return None, None, err
         radius = rt.fdiv((apothem * 2.0), gomath.sqrt(3.0))
-        corners = [Point() for _ in range(6)]
+        corners = [Point() for _ in range(faces)]
         for k in range(len(corners)):
             a = ((turn - 0.5235987755982989) + rt.fdiv((float(k) * gomath.PI), 3.0))
             corners[k] = Point(u=(radius * gomath.cos(a)), v=(radius * gomath.sin(a)))
         polygon(s, corners)
-        profile, err = b.finish(ctx, s, what)
+        profiles, err = b.finish(ctx, s, 1, what)
         if (err is not None):
             return None, None, err
-        return s, profile, None
+        return s, profiles[0], None
+
+
+class edge:
+    def __init__(self, at=None, arc=None, centre=None):
+        self.at = at if at is not None else Point()
+        self.arc = arc if arc is not None else False
+        self.centre = centre if centre is not None else Point()
+
+    def copy(self):
+        return edge(self.at.copy(), self.arc, self.centre.copy())
+
+    def __eq__(self, other):
+        return self.at == other.at and self.arc == other.arc and self.centre == other.centre
+
+    def __hash__(self):
+        return hash((self.at, self.arc, self.centre, ))
 
 
 def place(ctx, doc, p, f):
-    # features/hsw/apply.go:26
+    # features/hsw/apply.go:28
     p = p.copy()
     f = f.copy()
     if (ctx is None):
@@ -403,31 +383,38 @@ def place(ctx, doc, p, f):
     if (err is not None):
         return None, gofmt.errorf("hsw: frame: %w", err)
     b = builder(doc=doc, world=sketch.new_world())
-    source, err = b.knob(ctx, rt.bind(orientation_turn, p.orientation)())
+    turn, err = r3.rotation(r3.Vec(z=1.0), units.degrees((gomath.round_half_away(rt.fdiv((rt.bind(orientation_turn, p.orientation)() * 180.0), gomath.PI)) - 90.0)))
+    if (err is not None):
+        return None, gofmt.errorf("hsw: turn knob: %w", err)
+    knob, err = b.knob(ctx)
     if (err is not None):
         return None, err
     out = Knobs(centres=centres)
-    for c in centres:
+    for i, c in enumerate(centres):
         c = c.copy()
         move, err_2 = r3.translation(r3.Vec(x=c.u, y=c.v))
+        if (err_2 is not None):
+            return None, gofmt.errorf("hsw: place knob: %w", err_2)
+        move, err_2 = turn.then(move)
         if (err_2 is not None):
             return None, gofmt.errorf("hsw: place knob: %w", err_2)
         move, err_2 = move.then(world)
         if (err_2 is not None):
             return None, gofmt.errorf("hsw: place knob: %w", err_2)
-        knob, err_2 = placed(ctx, source, move)
+        placed = None
+        if (i == (len(centres) - 1)):
+            placed, err_2 = decad.transform(knob, move).do(ctx, at="features/hsw/apply.go:70")
+        else:
+            placed, err_2 = decad.copy(knob).place(decad.CopyTransform(transform=move)).do(ctx, at="features/hsw/apply.go:72")
         if (err_2 is not None):
             return None, gofmt.errorf("hsw: place knob: %w", err_2)
-        out.bodies = (out.bodies + [knob])
-    err_3 = decad.remove(source).do(ctx, at="features/hsw/apply.go:64")
-    if (err_3 is not None):
-        return None, gofmt.errorf("hsw: remove source knob: %w", err_3)
+        out.bodies = (out.bodies + [placed])
     out.sketches = b.sketches
     return out, None
 
 
 def apply(ctx, doc, p, f, host):
-    # features/hsw/apply.go:73
+    # features/hsw/apply.go:85
     p = p.copy()
     f = f.copy()
     if (host is None):
@@ -435,20 +422,21 @@ def apply(ctx, doc, p, f, host):
     out, err = place(ctx, doc, p.copy(), f)
     if (err is not None):
         return None, err
-    joined, err = decad.union(*([host] + list(out.bodies))).do(ctx, at="features/hsw/apply.go:81")
+    joined, err = decad.union(*([host] + list(out.bodies))).do(ctx, at="features/hsw/apply.go:93")
     if (err is not None):
         return None, gofmt.errorf("hsw: join knobs to host: %w", err)
     out.host, out.bodies = joined, None
     return out, None
 
 
-def placed(ctx, source, t):
-    # features/hsw/knob.go:104
-    t = t.copy()
-    c, err = decad.copy(source).do(ctx, at="features/hsw/knob.go:105")
-    if (err is not None):
-        return None, err
-    return decad.transform(c, t).do(ctx, at="features/hsw/knob.go:109")
+def window():
+    # features/hsw/knob.go:117
+    return [edge(at=Point(u=-3.0, v=11.37)), edge(at=Point(u=-3.0, v=8.85), arc=True, centre=Point(u=-2.4, v=8.85)), edge(at=Point(u=-2.4, v=8.25)), edge(at=Point(u=2.4, v=8.25), arc=True, centre=Point(u=2.4, v=8.85)), edge(at=Point(u=3.0, v=8.85)), edge(at=Point(u=3.0, v=11.37))]
+
+
+def slot():
+    # features/hsw/knob.go:125
+    return [edge(at=Point(u=-3.6, v=slot_inner)), edge(at=Point(u=3.6, v=slot_inner), arc=True, centre=Point(u=3.6, v=8.65)), edge(at=Point(u=3.6, v=slot_outer)), edge(at=Point(u=-3.6, v=slot_outer), arc=True, centre=Point(u=-3.6, v=8.65))]
 
 
 def rect(width, height):
@@ -670,7 +658,7 @@ def bounds(ring):
 
 
 def polygon(s, corners):
-    # features/hsw/sketch.go:74
+    # features/hsw/sketch.go:59
     points = [None for _ in range(len(corners))]
     for i, c in enumerate(corners):
         c = c.copy()
@@ -679,11 +667,36 @@ def polygon(s, corners):
         s.create_line(points[i_2], points[rt.imod(((i_2 + 1)), len(points))])
 
 
-def arc_end(s, x, y, dimension_x):
-    # features/hsw/sketch.go:117
-    p = s.create_point(x, y)
-    if dimension_x:
-        s.add_constraint(sketch.new_horizontal_distance(s.origin(), p, x))
-    else:
-        s.add_constraint(sketch.new_vertical_distance(s.origin(), p, y))
-    return p
+def up(distance):
+    # features/hsw/sketch.go:89
+    return decad.Distance(d=units.millimeters(distance), dir=decad.ALONG)
+
+
+def outline(s, edges, k):
+    # features/hsw/sketch.go:123
+    sin, cos = gomath.sincos(rt.fdiv((float(k) * gomath.PI), 3.0))
+    def local_func(p):
+        return Point(u=((p.u * cos) - (p.v * sin)), v=((p.u * sin) + (p.v * cos)))
+    turned = local_func
+    n = len(edges)
+    points = [None for _ in range(n)]
+    for i, e in enumerate(edges):
+        e = e.copy()
+        at, before = turned(e.at.copy()), edges[rt.imod((((i + n) - 1)), n)].copy()
+        if (not before.arc):
+            points[i] = sketchcheck.dimension_point(s, at.u, at.v)
+            continue
+        centre = turned(before.centre.copy())
+        points[i] = s.create_point(at.u, at.v)
+        if (gomath.abs_((at.u - centre.u)) >= gomath.abs_((at.v - centre.v))):
+            s.add_constraint(sketch.new_vertical_distance(s.origin(), points[i], at.v))
+        else:
+            s.add_constraint(sketch.new_horizontal_distance(s.origin(), points[i], at.u))
+    for i_2, e_2 in enumerate(edges):
+        e_2 = e_2.copy()
+        next = points[rt.imod(((i_2 + 1)), n)]
+        if (not e_2.arc):
+            s.create_line(points[i_2], next)
+            continue
+        centre_2 = turned(e_2.centre.copy())
+        s.create_arc(sketchcheck.dimension_point(s, centre_2.u, centre_2.v), points[i_2], next)
