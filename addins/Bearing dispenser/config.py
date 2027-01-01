@@ -2,9 +2,7 @@
 import os
 
 DEBUG = False
-# Adds a dialog box that makes a build fail halfway, to show that Fusion undoes it.
-TEST_BUILD = True
-GALLERY_REVISION = "589c19ae1d0bda8df3482e38ed7c030f663d82ec"
+GALLERY_REVISION = "5e80151806da1fecbbdfd91ad05b2619a54ddd6e"
 MODEL = "bearingdispenser"
 ADDIN_NAME = os.path.basename(os.path.dirname(__file__))
 CMD_ID = "lestrrat3d_bearingdispenser_create"

@@ -450,8 +450,8 @@ def owners(plan):
     return out
 
 
-def build(design, plan, halfway=None, failures=None, report=None):
-    """Runs the plan and returns the body of each finished body number. halfway is called after the first step.
+def build(design, plan, failures=None, report=None):
+    """Runs the plan and returns the body of each finished body number.
 
     A step that fails ends the build. With a list for failures it goes there instead, and only the rest of its component
     is left out, so that one run shows what is wrong in every component. report is a constrain.Report to fill.
@@ -479,8 +479,6 @@ def build(design, plan, halfway=None, failures=None, report=None):
             futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
             failures.append("%s: %s" % (name, text))
             stopped.add(name)
-        if halfway and step == 0:
-            halfway()
     report.finish()
     for name, component in components.items():
         futil.log("%s holds %d bodies, planned %d" % (

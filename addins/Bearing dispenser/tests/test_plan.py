@@ -129,13 +129,17 @@ class PlanTest(unittest.TestCase):
     def decided(self, features, answers, where):
         answers, unclear = iter(answers), []
         for feature in features:
-            found = [next(answers) for _ in feature["points"]]
+            found = [next(answers, None) for _ in feature["points"]]
+            for point, answer in zip(feature["points"], found):
+                self.assertIsNotNone(answer, "%s: no record of %s" % (where, feature["name"]))
+                self.same(point, answer[0], feature["name"])
             clear = [answer for _, answer in found if answer in ("Inside", "Outside")]
             if not clear:
                 unclear.append(feature["name"])
                 continue
             want = "Inside" if feature["inside"] else "Outside"
             self.assertEqual(set(clear), {want}, "%s: %s" % (where, feature["name"]))
+        self.assertIsNone(next(answers, None), "%s: a recorded point no feature has" % where)
         print("%s: decad decided %d of %d named features" % (where, len(features) - len(unclear), len(features)))
 
     def test_parts_match_decad(self):
