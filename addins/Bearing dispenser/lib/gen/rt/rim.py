@@ -11,12 +11,15 @@ import math
 from . import checks
 from .r3 import Vec
 
-# How far to each side of a piece material is looked for. Arcs in prisms are chords to within 2e-4 mm.
+# How far to each side of a piece material is looked for, at most. Where another line or circle runs closer by, as where
+# a round meets a wall at a shallow angle, it is half the way to that.
 EPS = 5e-4
 # And how far under and over the rim plane: much less than EPS, or a sloped wall below the face answers for the face.
 UNDER = 2e-6
 # Points closer than this are one point.
 SAME = 1e-6
+# Lines or circles that run closer together than this are the same one. The solid's own test is exact to about 1e-14.
+TOGETHER = 1e-9
 # A face area or a loop length this close to its limit is refused: Fusion and decad may measure it differently.
 CLOSE = 0.01
 
@@ -208,15 +211,22 @@ def boundary(solid, plane):
 
     pieces = []
 
+    def room(x, y):
+        """How far to each side of a point on one carrier to look: not past another."""
+        gaps = [abs((x - px) * dy - (y - py) * dx) for (px, py), (dx, dy) in lines]
+        gaps += [abs(math.hypot(x - cx, y - cy) - r) for (cx, cy), r in circles]
+        return min([EPS] + [gap / 2 for gap in gaps if gap > TOGETHER])
+
     def keep(piece):
         mx, my = piece.middle()
+        step = room(mx, my)
         if piece.centre is None:
             tx, ty = piece.tangent(False)
         else:
             tx = -(my - piece.centre[1]) / piece.radius * piece.turn
             ty = (mx - piece.centre[0]) / piece.radius * piece.turn
-        left = material((mx - ty * EPS, my + tx * EPS))
-        right = material((mx + ty * EPS, my - tx * EPS))
+        left = material((mx - ty * step, my + tx * step))
+        right = material((mx + ty * step, my - tx * step))
         if left == right:
             return
         if left:

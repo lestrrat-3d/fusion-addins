@@ -1,0 +1,48 @@
+# Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
+"""Round outlines in the plan's own solids, and the rim edges found on them."""
+
+import math
+import unittest
+
+from load import gen
+
+
+def rounded_plate(wall):
+    """A plate 10 x 10 x 2 whose corner at (10, 10) has a radius of 1, and a wall that starts at x = wall and rises
+    from it. Past the corner's start at x = 9 the wall's side cuts the top's edge and round a hair apart."""
+    def op(points, curves, origin, height):
+        return {"kind": "extrude", "at": "test", "distance": height, "region": [list(range(len(curves))), []],
+                "frame": {"origin": origin, "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
+                "sketch": {"points": points, "curves": curves, "constraints": [], "regions": []}}
+
+    checks = gen("rt.checks")
+    plate = checks.Prism(op([[0.0, 0.0], [10.0, 0.0], [10.0, 9.0], [9.0, 10.0], [0.0, 10.0], [9.0, 9.0]],
+                            [["line", 0, 1, False], ["line", 1, 2, False], ["arc", 5, 2, 3], ["line", 3, 4, False],
+                             ["line", 4, 0, False]], [0.0, 0.0, 0.0], 2.0))
+    block = checks.Prism(op([[1.0, 1.0], [wall, 1.0], [wall, 2.0], [1.0, 2.0]],
+                            [["line", i, (i + 1) % 4, False] for i in range(4)], [0.0, 0.0, 1.0], 4.0))
+    return checks.Union([plate, block])
+
+
+class RoundTest(unittest.TestCase):
+    def test_a_point_by_an_arc_is_on_its_exact_side(self):
+        plate = rounded_plate(9.03)
+        for step in range(1, 500):
+            angle = math.pi / 2 * step / 500
+            for out, inside in ((-1e-9, True), (1e-9, False)):
+                with self.subTest(step=step, out=out):
+                    at = gen("rt.r3").Vec(9 + (1 + out) * math.cos(angle), 9 + (1 + out) * math.sin(angle), 0.5)
+                    self.assertEqual(plate.inside(at), inside)
+
+    def test_the_rim_closes_where_a_round_starts_beside_a_cut(self):
+        rim = gen("rt.rim")
+        up = gen("rt.r3").Vec(0.0, 0.0, 1.0)
+        for wall in (9.3, 9.03, 9.01, 9.001):
+            with self.subTest(wall=wall):
+                outline = max(rim.loops(rim.boundary(rounded_plate(wall), rim.Plane2(up, 2.0))),
+                              key=lambda loop: sum(p.length() for p in loop))
+                self.assertAlmostEqual(sum(p.length() for p in outline), 38 + math.pi / 2, places=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

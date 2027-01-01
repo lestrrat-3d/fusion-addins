@@ -109,6 +109,17 @@ class _Arc:
     def points(self, steps):
         return [self.at(i / steps) for i in range(steps + 1)]
 
+    def beyond_chord(self, p, steps):
+        """Whether p lies between the arc and the chord of the one of its equal steps that p faces."""
+        x, y = p[0] - self.centre[0], p[1] - self.centre[1]
+        out, half = math.hypot(x, y), self.sweep / steps / 2
+        if not self.radius * math.cos(half) <= out < self.radius:
+            return False
+        turned = (math.atan2(y, x) - self.begin) % (2 * math.pi)
+        if turned >= self.sweep:
+            return False
+        return out * math.cos(turned % (2 * half) - half) >= self.radius * math.cos(half)
+
 
 def _region_curves(op):
     """(lines, arcs) of the region's loops, circles left out."""
@@ -180,6 +191,10 @@ class Prism:
 
     def inside_region(self, p):
         inside = self.banded.inside(p) if self.banded else False
+        # The segments cut the slivers between an arc and its chords off on one side and add them on the other.
+        for arc in self.arcs:
+            if arc.beyond_chord(p, ARC_STEPS):
+                inside = not inside
         for _, (cx, cy), r in self.circles:
             if math.hypot(p[0] - cx, p[1] - cy) < r:
                 inside = not inside
