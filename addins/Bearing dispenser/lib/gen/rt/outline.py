@@ -3,8 +3,10 @@
 
 import math
 
-# Two curves that share an end, and touch there without a corner, meet again within rounding of it.
+# Two curves that share an end come as near as one likes beside it. Nearer to it than this, only a crossing counts.
 SHARED_LIMIT = 1e-5
+# Two places nearer than this are one.
+SAME_PLACE = 1e-9
 
 
 class Segment:
@@ -42,6 +44,10 @@ class Bow:
         size = math.hypot(x, y)
         return self.centre[0] + self.radius * x / size, self.centre[1] + self.radius * y / size
 
+    def middle(self):
+        angle = self.begin + self.sweep / 2
+        return self.at(math.cos(angle), math.sin(angle))
+
     def bulge(self):
         """The area between the arc and its chord."""
         return self.radius ** 2 * (self.sweep - math.sin(self.sweep)) / 2
@@ -51,9 +57,27 @@ def _xy(point):
     return point.x, point.y
 
 
+def _second(a, b, end):
+    """Where the full line or circle of a meets that of b besides at end, which both pass through. It is end again when
+    they touch there without a corner. It is end mirrored, so nothing is lost to rounding however near the two are."""
+    if isinstance(a, Segment) and isinstance(b, Segment):
+        return end
+    if isinstance(a, Segment):
+        a, b = b, a
+    if isinstance(b, Segment):
+        x, y = b.along
+    else:
+        apart = math.dist(a.centre, b.centre)
+        if not apart:
+            return end
+        x, y = (a.centre[1] - b.centre[1]) / apart, (b.centre[0] - a.centre[0]) / apart
+    back = 2 * ((end[0] - a.centre[0]) * x + (end[1] - a.centre[1]) * y)
+    return end[0] - back * x, end[1] - back * y
+
+
 def _candidates(a, b):
     """Points that include every place where two curves' full line or circle meet, and where they come nearest."""
-    points = [a.start, a.end, b.start, b.end]
+    points = [a.start, a.end, b.start, b.end] + [s.middle() for s in (a, b) if isinstance(s, Bow)]
     if isinstance(a, Segment) and isinstance(b, Segment):
         across = a.along[0] * b.along[1] - a.along[1] * b.along[0]
         if across:
@@ -92,11 +116,15 @@ def problem(curves, limit):
             b = shapes[j]
             ends = {p.index: _xy(p) for p in (curves[i].start, curves[i].end)}
             shared = [ends[p.index] for p in (curves[j].start, curves[j].end) if p.index in ends]
+            if len(shared) == 1:  # with two, those are the only places where they meet
+                p = _second(a, b, shared[0])
+                if math.dist(p, shared[0]) >= SAME_PLACE and a.near(p) + b.near(p) < SAME_PLACE:
+                    return "curves cross"
             for p in _candidates(a, b):
                 if any(math.dist(p, s) < SHARED_LIMIT for s in shared):
                     continue
                 gap = a.near(p) + b.near(p)
-                if gap < 1e-9:
+                if gap < SAME_PLACE:
                     return "curves cross"
                 if gap < limit:
                     return "separate curves closer than %g mm" % limit

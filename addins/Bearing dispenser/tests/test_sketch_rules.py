@@ -209,6 +209,30 @@ class ArcRuleTest(unittest.TestCase):
         # Ends 1.5 apart: each round reaches past the other.
         self.refused(None, "cross", ends=((1.0, 1.0), (2.5, 1.0)))
 
+    def bitten(self, x):
+        """A square's corner rounded by an arc, and a line up from the arc's start (5, 4) to (x, 4.5)."""
+        sketch = gen("rt.sketch")
+        drawing = sketch.Sketch(sketch.Plane(gen("rt.r3").Frame()))
+
+        def point(x, y, kinds="hv"):
+            made = drawing.create_point(x, y)
+            for kind, value in zip("hv", (x, y)):
+                if kind in kinds:
+                    drawing.add_constraint(sketch.Distance(kind, drawing.origin(), made, value))
+            return made
+
+        corners = [point(5.0, 4.0), point(x, 4.5), point(6.0, 6.0), point(4.0, 6.0), point(4.0, 5.0, "h")]
+        drawing.create_arc(point(4.0, 4.0), corners[0], corners[-1])
+        for a, b in zip(corners, corners[1:]):
+            drawing.create_line(a, b)
+        return drawing.problem()
+
+    def test_a_line_that_crosses_beside_a_shared_end(self):
+        """It leaves the arc's start and crosses the arc again 4e-6 mm on. Straight up, it only touches the arc."""
+        self.assertEqual(self.bitten(5.0), "")
+        self.assertEqual(self.bitten(5.000001), "")
+        self.assertIn("cross", self.bitten(4.999999))
+
     def test_two_outlines(self):
         def second(s, d, p):
             q = []
@@ -228,11 +252,11 @@ class ArcRuleTest(unittest.TestCase):
 class OutlineTest(unittest.TestCase):
     """How near curves come, for each pair of kinds."""
 
-    def near(self, *curves):
+    def near(self, *curves, shared=None):
         sketch = gen("rt.sketch")
         made = []
         for curve in curves:
-            points = [sketch.Point(len(made) * 3 + i, *xy) for i, xy in enumerate(curve)]
+            points = [sketch.Point(-1 if xy == shared else len(made) * 3 + i, *xy) for i, xy in enumerate(curve)]
             made.append((sketch.Line if len(points) == 2 else sketch.Arc)(len(made), *points))
         return gen("rt.outline").problem(made, 1e-6)
 
@@ -254,6 +278,31 @@ class OutlineTest(unittest.TestCase):
                 with self.subTest(name):
                     found = self.near(*order)
                     self.assertIn(want, found) if want else self.assertEqual(found, "")
+
+    def test_pairs_that_share_an_end(self):
+        """A smooth join, the same join turned a little so that the curves cross again beside it, and turned back."""
+        top, left = ((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0)), ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+        for turn in (1e-9, 1e-7, 2e-6, 1e-4, 0.3):
+            x, y = math.sin(turn), math.cos(turn)
+            for name, other, want in (
+                    ("line touches", ((1.0, 0.0), (1.0, 1.0)), ""),
+                    ("line cuts", ((1.0, 0.0), (1.0 - x, y)), "cross"),
+                    ("line leaves", ((1.0, 0.0), (1.0 + x, y)), ""),
+                    ("line joins on", ((1.0, 0.0), (1.0, -1.0)), ""),
+                    ("line joins on with a bend in", ((1.0, 0.0), (1.0 - x, -y)), ""),
+                    ("line joins on with a bend out", ((1.0, 0.0), (1.0 + x, -y)), ""),
+                    ("arc touches", ((3.0, 0.0), (3.0, 2.0), (1.0, 0.0)), ""),
+                    ("arc cuts", ((1.0 + 2 * y, 2 * x), (1.0 + 2 * y, 2 * x + 2), (1.0, 0.0)), "cross"),
+                    ("arc leaves", ((1.0 + 2 * y, -2 * x), (1.0 + 2 * y, 2 - 2 * x), (1.0, 0.0)), "")):
+                for first in (top, left):
+                    for order in ((first, other), (other, first)):
+                        with self.subTest(name, turn=turn):
+                            found = self.near(*order, shared=(1.0, 0.0))
+                            self.assertIn(want, found) if want else self.assertEqual(found, "")
+
+    def test_one_arc_drawn_twice(self):
+        whole = ((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0))
+        self.assertIn("cross", self.near(whole, whole, shared=(1.0, 0.0)))
 
 
 if __name__ == "__main__":
