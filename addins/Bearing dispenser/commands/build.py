@@ -10,6 +10,7 @@ import adsk.fusion
 from ..lib import addinkit as futil
 from ..lib.gen.rt.checks import Surface
 from ..lib.gen.rt.r3 import Vec
+from . import constrain
 
 SURFACE_LIMIT = 0.002  # mm
 VOLUME_LIMIT = 1e-3  # relative; the measured difference is logged
@@ -74,66 +75,62 @@ def origin_axis(component, axis):
     return None
 
 
-def drawn_axis(drawing, axis):
+def drawn_axis(pen, frame, axis):
     """A construction line of the sketch along an axis that is no origin axis."""
-    origin, direction = Vec(*axis["origin"]), Vec(*axis["dir"]).unit()
-    ends = []
-    for point in (origin, origin.add(direction.scale(10))):
-        at = require(drawing.modelToSketchSpace(point3d(point)), "place the axis")
-        if abs(at.z) > 1e-7:
-            raise BuildError("the revolve axis is off its sketch plane")
-        ends.append(at)
-    line = require(drawing.sketchCurves.sketchLines.addByTwoPoints(*ends), "draw the axis")
-    line.isConstruction = True
-    return line
+    origin, direction = Vec(*axis["origin"]).sub(frame["origin"]), Vec(*axis["dir"]).unit()
+    x, y, dx, dy = (v.dot(frame[k]) for v in (origin, direction) for k in ("u", "v"))
+    if (frame["u"].scale(x).add(frame["v"].scale(y)).sub(origin).length() > 1e-6
+            or abs(math.hypot(dx, dy) - 1) > 1e-9):
+        raise BuildError("the revolve axis is off its sketch plane")
+    require(pen.axis(x, y, dx, dy), "draw the axis")
 
 
-def _draw_curves(drawing, data, place, place_at, made):
-    """Draws the curves that are not construction lines and returns them by their plan number."""
-    lines = drawing.sketchCurves.sketchLines
-    curves = {}
-    for number, curve in enumerate(data["curves"]):
+def _draw_curves(pen):
+    """Draws the plan's curves. Curves that meet in the plan share one Fusion sketch point."""
+    sketch_curves = pen.drawing.sketchCurves
+    for number, curve in enumerate(pen.data["curves"]):
         if curve[0] == "circle":
             _, center, radius = curve
-            drawn = require(drawing.sketchCurves.sketchCircles.addByCenterRadius(place(center), radius / 10),
+            drawn = require(sketch_curves.sketchCircles.addByCenterRadius(pen.point(center), radius / 10),
                             "draw a circle")
-            made.setdefault(center, drawn.centerSketchPoint)
+            pen.drew(center, drawn.centerSketchPoint)
         elif curve[0] == "arc":
-            _, center, a, b = curve
-            drawn = _draw_arc(drawing, data["points"], center, a, b, place, place_at, made)
+            drawn = _draw_arc(pen, *curve[1:])
         else:
             _, a, b, construction = curve
-            if construction:
-                continue
-            drawn = require(lines.addByTwoPoints(place(a), place(b)), "draw a line")
-            made.setdefault(a, drawn.startSketchPoint)
-            made.setdefault(b, drawn.endSketchPoint)
-        curves[number] = drawn
-    return curves
+            drawn = require(sketch_curves.sketchLines.addByTwoPoints(pen.point(a), pen.point(b)), "draw a line")
+            drawn.isConstruction = construction
+            pen.drew(a, drawn.startSketchPoint)
+            pen.drew(b, drawn.endSketchPoint)
+        pen.curves[number] = drawn
 
 
-def _draw_arc(drawing, points, center, a, b, place, place_at, made):
+def _draw_arc(pen, center, a, b):
     """Draws the arc through its middle, so which way Fusion's sketch axes turn does not matter."""
+    points = pen.data["points"]
     (cx, cy), (ax, ay), (bx, by) = points[center], points[a], points[b]
     begin = math.atan2(ay - cy, ax - cx)
     half = ((math.atan2(by - cy, bx - cx) - begin) % (2 * math.pi)) / 2
     radius = math.hypot(ax - cx, ay - cy)
-    middle = place_at(cx + radius * math.cos(begin + half), cy + radius * math.sin(begin + half))
-    drawn = require(drawing.sketchCurves.sketchArcs.addByThreePoints(place(a), middle, place(b)), "draw an arc")
+    middle = pen.place_at(cx + radius * math.cos(begin + half), cy + radius * math.sin(begin + half))
+    drawn = require(pen.drawing.sketchCurves.sketchArcs.addByThreePoints(pen.point(a), middle, pen.point(b)),
+                    "draw an arc")
     for index in (a, b):
-        if index not in made:
-            want = place_at(*points[index])
-            made[index] = min((drawn.startSketchPoint, drawn.endSketchPoint),
-                              key=lambda p: _vec(p.geometry).sub(_vec(want)).length())
+        want = pen.place_at(*points[index])
+        pen.drew(index, min((drawn.startSketchPoint, drawn.endSketchPoint),
+                            key=lambda p: _vec(p.geometry).sub(_vec(want)).length()))
+    if pen.root[center] in pen.made:
+        # Three points give the arc a centre of its own. No converted model yet needs one tied to another point.
+        pen.problems.append("an arc's centre is also another point, and is not tied to it")
+    pen.drew(center, drawn.centerSketchPoint)
     return drawn
 
 
-def draw(component, op):
-    """Draws the plan's sketch and returns the Fusion sketch and its curves in plan order."""
+def draw(component, op, report):
+    """Draws the plan's sketch, constrains it, and returns the Fusion sketch and its curves by plan number. A revolve
+    about no origin axis also gets its axis, as the curve "axis"."""
     frame = {k: Vec(*v) for k, v in op["frame"].items()}
     drawing = require(component.sketches.add(origin_plane(component, op["frame"])), "create sketch")
-    data = op["sketch"]
-    made = {}
 
     def place_at(x, y):
         world = frame["origin"].add(frame["u"].scale(x)).add(frame["v"].scale(y))
@@ -142,10 +139,13 @@ def draw(component, op):
             raise BuildError("a sketch point is off its plane")
         return at
 
-    def place(index):
-        return made[index] if index in made else place_at(*data["points"][index])
-
-    return drawing, _draw_curves(drawing, data, place, place_at, made)
+    pen = constrain.Pen(drawing, op["sketch"], place_at, op.get("at", "a loft section"))
+    _draw_curves(pen)
+    if "axis" in op and not origin_axis(component, op["axis"]):
+        drawn_axis(pen, frame, op["axis"])
+    constrain.timed(report, pen.constrain)
+    report.add(pen)
+    return drawing, pen.curves
 
 
 def find_profile(drawing, curves, region):
@@ -174,9 +174,9 @@ def find_profile(drawing, curves, region):
     return found[0]
 
 
-def revolve(component, op):
-    drawing, curves = draw(component, op)
-    axis = origin_axis(component, op["axis"]) or drawn_axis(drawing, op["axis"])
+def revolve(component, op, report):
+    drawing, curves = draw(component, op, report)
+    axis = origin_axis(component, op["axis"]) or curves["axis"]
     profile = find_profile(drawing, curves, op["region"])
     features = component.features.revolveFeatures
     definition = require(features.createInput(profile, axis,
@@ -189,9 +189,9 @@ def revolve(component, op):
     return body
 
 
-def extrude(component, op, target=None):
+def extrude(component, op, report, target=None):
     """Extrudes a new body, or with a target, cuts the extrusion from it."""
-    drawing, curves = draw(component, op)
+    drawing, curves = draw(component, op, report)
     profile = find_profile(drawing, curves, op["region"])
     features = component.features.extrudeFeatures
     operation = (adsk.fusion.FeatureOperations.CutFeatureOperation if target
@@ -222,12 +222,12 @@ def combine(component, kind, target, *others):
     return only_body(feature, kind)
 
 
-def loft(component, op):
+def loft(component, op, report):
     features = component.features.loftFeatures
     definition = require(features.createInput(adsk.fusion.FeatureOperations.NewBodyFeatureOperation), "define loft")
     drawings = []
     for section in op["sections"]:
-        drawing, curves = draw(component, section)
+        drawing, curves = draw(component, section, report)
         require(definition.loftSections.add(find_profile(drawing, curves, section["region"])), "add a loft section")
         drawings.append(drawing)
     feature = require(features.add(definition), "loft")
@@ -450,12 +450,13 @@ def owners(plan):
     return out
 
 
-def build(design, plan, halfway=None, failures=None):
+def build(design, plan, halfway=None, failures=None, report=None):
     """Runs the plan and returns the body of each finished body number. halfway is called after the first step.
 
     A step that fails ends the build. With a list for failures it goes there instead, and only the rest of its component
-    is left out, so that one run shows what is wrong in every component.
+    is left out, so that one run shows what is wrong in every component. report is a constrain.Report to fill.
     """
+    report = report or constrain.Report()
     if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
         raise BuildError("enable design history before building")
     components, bodies, stopped = {}, {}, set()
@@ -465,7 +466,7 @@ def build(design, plan, halfway=None, failures=None):
         if name in stopped:
             continue
         try:
-            _step(design, components, bodies, name, op)
+            _step(design, components, bodies, name, op, report)
             for rim in plan.get("empty", []):
                 if rim["after"] == step + 1:
                     taken = rim_edges(bodies[rim["body"]], rim)
@@ -480,13 +481,14 @@ def build(design, plan, halfway=None, failures=None):
             stopped.add(name)
         if halfway and step == 0:
             halfway()
+    report.finish()
     for name, component in components.items():
         futil.log("%s holds %d bodies, planned %d" % (
             name, component.bRepBodies.count, sum(b["component"] == name for b in plan["bodies"])), force_console=True)
     return bodies
 
 
-def _step(design, components, bodies, name, op):
+def _step(design, components, bodies, name, op, report):
     """Carries out one step in the component of that name and files its body under the step's output number."""
     if name not in components:
         occurrence = require(design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create()),
@@ -494,17 +496,17 @@ def _step(design, components, bodies, name, op):
         occurrence.component.name = name
         components[name] = occurrence.component
     if op["kind"] == "revolve":
-        body = revolve(components[name], op)
+        body = revolve(components[name], op, report)
     elif op["kind"] == "extrude":
-        body = extrude(components[name], op)
+        body = extrude(components[name], op, report)
     elif op["kind"] == "cutextrude":
-        body = extrude(components[name], op, bodies.pop(op["inputs"][0]))
+        body = extrude(components[name], op, report, bodies.pop(op["inputs"][0]))
     elif op["kind"] == "underhead":
         body = underhead(components[name], bodies.pop(op["inputs"][0]), op)
     elif op["kind"] in ("cut", "union", "intersect"):
         body = combine(components[name], op["kind"], *[bodies.pop(number) for number in op["inputs"]])
     elif op["kind"] == "loft":
-        body = loft(components[name], op)
+        body = loft(components[name], op, report)
     elif op["kind"] == "copy":
         body = copy(components[name], bodies[op["inputs"][0]])
     elif op["kind"] == "mirror":

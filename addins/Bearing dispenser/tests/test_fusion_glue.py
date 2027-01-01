@@ -14,6 +14,8 @@ from load import NAME, gen, package, records, ROOT, plan_for
 
 
 class Point3D:
+    isFullyConstrained = True
+
     def __init__(self, x, y, z):
         self.x, self.y, self.z = x, y, z
 
@@ -57,17 +59,29 @@ class OriginPlane(str):
 
 class Line:
     isConstruction = False
+    isFullyConstrained = True
 
     def __init__(self, a, b):
         self.startSketchPoint, self.endSketchPoint = a, b
 
 
 class Arc:
+    isFullyConstrained = True
+
     def __init__(self, a, middle, b):
         self.startSketchPoint, self.middle, self.endSketchPoint = a, middle, b
+        m, d = middle, 2 * (a.x * (middle.y - b.y) + middle.x * (b.y - a.y) + b.x * (a.y - middle.y))
+        squares = [p.x * p.x + p.y * p.y for p in (a, m, b)]
+        # Above zero when a, the middle and b run counter-clockwise.
+        self.turn = d
+        self.centerSketchPoint = Point3D(
+            (squares[0] * (m.y - b.y) + squares[1] * (b.y - a.y) + squares[2] * (a.y - m.y)) / d,
+            (squares[0] * (b.x - m.x) + squares[1] * (a.x - b.x) + squares[2] * (m.x - a.x)) / d, 0)
 
 
 class Circle:
+    isFullyConstrained = True
+
     def __init__(self, center, radius):
         self.centerSketchPoint, self.radius = center, radius
 
@@ -86,6 +100,157 @@ class Curves(Many):
         return self[-1]
 
 
+class Points(Many):
+    def add(self, p):
+        self.append(Point3D(p.x, p.y, p.z))
+        return self[-1]
+
+
+def along(line):
+    a, b = line.startSketchPoint, line.endSketchPoint
+    return b.x - a.x, b.y - a.y
+
+
+def length(line):
+    return math.hypot(*along(line))
+
+
+def off(line, p):
+    """How far a point lies from a line, with a sign."""
+    (x, y), a = along(line), line.startSketchPoint
+    return (x * (p.y - a.y) - y * (p.x - a.x)) / math.hypot(x, y)
+
+
+class Rules(Many):
+    """Geometric constraints, each as an equation that must already hold: no constraint may have to move anything."""
+
+    def hold(self, *equation):
+        value, items = equation[0](), equation[1:]
+        if abs(value) > 1e-9:
+            raise RuntimeError("the constraint does not hold where the sketch was drawn: %g" % value)
+        self.append((equation[0], items))
+        return self[-1]
+
+    def addHorizontal(self, line):
+        return self.hold(lambda: along(line)[1], line)
+
+    def addVertical(self, line):
+        return self.hold(lambda: along(line)[0], line)
+
+    def addHorizontalPoints(self, a, b):
+        return self.hold(lambda: b.y - a.y, a, b)
+
+    def addVerticalPoints(self, a, b):
+        return self.hold(lambda: b.x - a.x, a, b)
+
+    def addEqual(self, one, other):
+        return self.hold(lambda: length(one) - length(other), one, other)
+
+    def addCoincident(self, point, line):
+        assert isinstance(line, Line), "only a point on a line is used"
+        return self.hold(lambda: off(line, point), point, line)
+
+
+class Sizes(Many):
+    """Dimensions. Fusion measures each from the drawn sketch, and has none of zero."""
+
+    def measure(self, value, *items):
+        if abs(value()) < 1e-9:
+            raise RuntimeError("a dimension of zero")
+        self.append((value, items))
+        return types.SimpleNamespace(parameter=types.SimpleNamespace(value=abs(value())))
+
+    def addDistanceDimension(self, a, b, orientation, text):
+        return self.measure({"aligned": lambda: math.hypot(b.x - a.x, b.y - a.y), "horizontal": lambda: b.x - a.x,
+                             "vertical": lambda: b.y - a.y}[orientation], a, b)
+
+    def addOffsetDimension(self, line, point, text):
+        return self.measure(lambda: off(line, point), line, point)
+
+    def addAngularDimension(self, one, other, text):
+        # The text says which of the two angles is meant: between the lines' directions when it lies between them.
+        (a, b), (c, d) = along(one), along(other)
+        cross = a * d - b * c
+        p, q = one.startSketchPoint, other.startSketchPoint
+        t = ((q.x - p.x) * d - (q.y - p.y) * c) / cross
+        x, y = text.x - p.x - t * a, text.y - p.y - t * b
+        between = (x * d - y * c) / cross > 0 and (a * y - b * x) / cross > 0
+
+        def angle():
+            (a, b), (c, d) = along(one), along(other)
+            turn = abs(math.atan2(a * d - b * c, a * c + b * d))
+            return turn if between else math.pi - turn
+
+        return self.measure(angle, one, other)
+
+    def addRadialDimension(self, curve, text):
+        if isinstance(curve, Circle):
+            return self.measure(lambda: curve.radius, curve)
+        c, a = curve.centerSketchPoint, curve.startSketchPoint
+        return self.measure(lambda: math.hypot(a.x - c.x, a.y - c.y), curve)
+
+    def addDiameterDimension(self, curve, text):
+        return self.measure(lambda: 2 * curve.radius, curve)
+
+
+def freedom(drawing):
+    """(ways the sketch can still move, constraints that add nothing), from the slope of every equation."""
+    curves = [c for kind in vars(drawing.sketchCurves).values() for c in kind]
+    unknowns, seen = [], {id(drawing.originPoint)}
+
+    def parts(item):
+        if isinstance(item, Point3D):
+            return [item]
+        if isinstance(item, Circle):
+            return [item.centerSketchPoint]
+        return [item.startSketchPoint, item.endSketchPoint] + (
+            [item.centerSketchPoint] if isinstance(item, Arc) else [])
+
+    for item in curves + list(drawing.sketchPoints):
+        for point in parts(item):
+            if id(point) not in seen:
+                seen.add(id(point))
+                unknowns += [(point, "x"), (point, "y")]
+        if isinstance(item, Circle):
+            unknowns.append((item, "radius"))
+    number = {(id(owner), name): i for i, (owner, name) in enumerate(unknowns)}
+
+    def equal_radii(arc):
+        a, b, c = arc.startSketchPoint, arc.endSketchPoint, arc.centerSketchPoint
+        return lambda: math.hypot(a.x - c.x, a.y - c.y) - math.hypot(b.x - c.x, b.y - c.y)
+
+    equations = list(drawing.geometricConstraints) + list(drawing.sketchDimensions)
+    equations += [(equal_radii(c), (c,)) for c in curves if isinstance(c, Arc)]
+    pivots = {}
+    for value, items in equations:
+        row = {}
+        owners = [p for item in items for p in parts(item)] + [i for i in items if isinstance(i, Circle)]
+        for owner in owners:
+            for name in ("radius",) if isinstance(owner, Circle) else ("x", "y"):
+                at = number.get((id(owner), name))
+                if at is None:
+                    continue
+                here, step = getattr(owner, name), 1e-5
+                setattr(owner, name, here + step)
+                high = value()
+                setattr(owner, name, here - step)
+                low = value()
+                setattr(owner, name, here)
+                row[at] = (high - low) / (2 * step)
+        # A pivot's row holds no earlier pivot's column, so one pass in the order they were made clears them all.
+        for column, pivot in pivots.items():
+            share = row.pop(column, 0.0)
+            if share:
+                for other, v in pivot.items():
+                    row[other] = row.get(other, 0.0) - share * v
+        if row:
+            at = max(row, key=lambda i: abs(row[i]))
+            size = row.pop(at)
+            if abs(size) > 1e-6:
+                pivots[at] = {i: v / size for i, v in row.items() if abs(v) > 1e-12}
+    return len(unknowns) - len(pivots), len(equations) - len(pivots)
+
+
 def inside_loop(lines, p):
     inside = False
     for c in lines:
@@ -99,6 +264,13 @@ class Sketch:
     def __init__(self, plane, height=0.0):
         self.plane, self.height = plane, height
         self.sketchCurves = types.SimpleNamespace(sketchLines=Curves(), sketchCircles=Curves(), sketchArcs=Curves())
+        self.originPoint = Point3D(0.0, 0.0, 0.0)
+        self.sketchPoints = Points()
+        self.geometricConstraints, self.sketchDimensions = Rules(), Sizes()
+
+    @property
+    def isFullyConstrained(self):
+        return freedom(self) == (0, 0)
 
     def modelToSketchSpace(self, p):
         u, v = PLANES[self.plane]
@@ -149,15 +321,9 @@ def operation(profile):
 
     def add(c):
         if isinstance(c, Arc):
-            a, m, b = c.startSketchPoint, c.middle, c.endSketchPoint
-            d = 2 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y))
-            squares = [p.x * p.x + p.y * p.y for p in (a, m, b)]
-            x = (squares[0] * (m.y - b.y) + squares[1] * (b.y - a.y) + squares[2] * (a.y - m.y)) / d
-            y = (squares[0] * (b.x - m.x) + squares[1] * (a.x - b.x) + squares[2] * (m.x - a.x)) / d
-            # The plan's arcs run counter-clockwise; d is above zero when a, m and b do.
-            first, last = (a, b) if d > 0 else (b, a)
-            centre = Point3D(x, y, 0)
-            curves.append(["arc", point(centre), point(first), point(last)])
+            # The plan's arcs run counter-clockwise.
+            ends = (c.startSketchPoint, c.endSketchPoint)[::1 if c.turn > 0 else -1]
+            curves.append(["arc", point(c.centerSketchPoint)] + [point(p) for p in ends])
         elif isinstance(c, Circle):
             curves.append(["circle", point(c.centerSketchPoint), c.radius * 10])
         else:
@@ -575,6 +741,9 @@ def load_build(log):
     fusion.FeatureOperations = types.SimpleNamespace(NewBodyFeatureOperation=0, CutFeatureOperation="cut",
                                                     JoinFeatureOperation="join",
                                                     IntersectFeatureOperation="intersect")
+    fusion.DimensionOrientations = types.SimpleNamespace(
+        AlignedDimensionOrientation="aligned", HorizontalDimensionOrientation="horizontal",
+        VerticalDimensionOrientation="vertical")
     fusion.PointContainment = types.SimpleNamespace(PointInsidePointContainment=0, PointOutsidePointContainment=2)
     fusion.DistanceExtentDefinition = types.SimpleNamespace(create=lambda value: value)
     fusion.ExtentDirections = types.SimpleNamespace(PositiveExtentDirection="positive")
@@ -833,6 +1002,98 @@ class RoundFaceTest(unittest.TestCase):
         self.assertEqual([s for s in checks.body_checks(solid)[1] if s["kind"] == "cylinder"], [])
 
 
+class SketchConstraintTest(unittest.TestCase):
+    """Every sketch of every recorded size, from the constraints the Fusion half adds: nothing free, nothing spare."""
+
+    def setUp(self):
+        self.build = load_build([])
+        self.constrain = sys.modules[NAME + ".commands.constrain"]
+
+    def drawn(self, op, report):
+        sections = op.get("sections") or ([op] if "sketch" in op else [])
+        return [self.build.draw(Component([]), section, report)[0] for section in sections]
+
+    def check_all(self, plan):
+        report, sketches = self.constrain.Report(), []
+        for step, op in enumerate(plan["ops"]):
+            for drawing in self.drawn(op, report):
+                self.assertEqual(freedom(drawing), (0, 0), "step %d, (free, spare)" % (step + 1))
+                sketches.append(drawing)
+        self.assertEqual(report.problems, [])
+        self.assertEqual((report.sketches, report.full), (len(sketches), len(sketches)))
+        self.assertTrue(sketches)
+        return sketches
+
+    def test_every_sketch_is_fully_constrained(self):
+        for record in records():
+            with self.subTest(size=record["params"]):
+                self.check_all(plan_for(record["params"])[0])
+
+    def test_whichever_way_the_sketch_axes_run(self):
+        plan = plan_for(records()[0]["params"])[0]
+        kept = dict(PLANES)
+        self.addCleanup(PLANES.update, kept)
+        for name, (u, v) in kept.items():
+            PLANES[name] = (v, tuple(-c for c in u))
+        self.check_all(plan)
+
+    @staticmethod
+    def distance(row):
+        return row[0] in ("h", "v") and abs(row[3]) > 1e-9
+
+    def sketch_with(self, rows):
+        """The plan's first sketch that has a distance, with its constraints changed by rows, drawn."""
+        plan = plan_for(records()[0]["params"])[0]
+        op = next(op for op in plan["ops"] if "sketch" in op and any(map(self.distance, op["sketch"]["constraints"])))
+        op = dict(op, sketch=dict(op["sketch"], constraints=rows(list(op["sketch"]["constraints"]))))
+        report = self.constrain.Report()
+        drawing, = self.drawn(op, report)
+        return drawing, report
+
+    def test_a_missing_constraint_is_reported(self):
+        drawing, report = self.sketch_with(lambda rows: rows[1:])
+        self.assertEqual(freedom(drawing), (1, 0))
+        self.assertEqual(report.full, 0)
+        self.assertIn("not fully constrained", report.problems[0])
+
+    def test_a_spare_constraint_is_noticed_here(self):
+        drawing, _ = self.sketch_with(lambda rows: rows + rows[:1])
+        self.assertEqual(freedom(drawing), (0, 1))
+
+    def test_a_refused_constraint_does_not_stop_the_build(self):
+        refuse = lambda *args: (_ for _ in ()).throw(RuntimeError("3 : over constrained"))
+        original, Sizes.addDistanceDimension = Sizes.addDistanceDimension, refuse
+        self.addCleanup(setattr, Sizes, "addDistanceDimension", original)
+        _, report = self.sketch_with(lambda rows: rows)
+        self.assertIn("over constrained", report.problems[0])
+        self.assertIn("not fully constrained", report.problems[-1])
+
+    def test_a_dimension_that_measures_something_else_is_reported(self):
+        def longer(rows):
+            at = next(i for i, row in enumerate(rows) if self.distance(row))
+            return rows[:at] + [rows[at][:-1] + [rows[at][-1] * 1.5]] + rows[at + 1:]
+
+        _, report = self.sketch_with(longer)
+        self.assertIn("measures", report.problems[0])
+
+    def test_an_origin_point_off_the_plane_is_reported(self):
+        made = Sketch.__init__
+
+        def off_plane(drawing, *args):
+            made(drawing, *args)
+            drawing.originPoint = Point3D(0.0, 0.0, 1.0)
+
+        Sketch.__init__ = off_plane
+        self.addCleanup(setattr, Sketch, "__init__", made)
+        _, report = self.sketch_with(lambda rows: rows)
+        self.assertIn("off its plane", report.problems[0])
+        self.assertIn("not fully constrained", report.problems[1])
+
+    def test_an_unknown_constraint_is_reported(self):
+        _, report = self.sketch_with(lambda rows: rows + [["no such rule", 0]])
+        self.assertIn("no Fusion call", report.problems[0])
+
+
 class FailureMessageTest(unittest.TestCase):
     """A failed command must show its error in a message box and tell Fusion to undo it."""
 
@@ -875,6 +1136,17 @@ class FailureMessageTest(unittest.TestCase):
         self.command.app.activeProduct = None
         self.failed_with("Open a Fusion design first.")
 
+    def test_a_loose_sketch_is_shown(self):
+        def build(design, plan, halfway, failures, sketches):
+            sketches.problems.append("sketch 1 for x.go:1: not fully constrained, free: point 2")
+            return {}
+
+        self.command.build = types.SimpleNamespace(build=build, check=None, BuildError=self.command.build.BuildError)
+        self.command.execute(self.args)
+        self.assertFalse(self.args.executeFailed)
+        shown, = self.command.ui.shown
+        self.assertIn("sketch 1 for x.go:1: not fully constrained", shown)
+
     def test_every_wrong_body_is_named(self):
         def check(body, wanted, label):
             raise self.command.build.BuildError("%s: first\n%s: second" % (label, label))
@@ -892,7 +1164,7 @@ class FailureMessageTest(unittest.TestCase):
             self.assertIn(line, shown)
 
     def test_a_failed_step_and_a_wrong_body_undo_the_build(self):
-        def build(design, plan, halfway, failures):
+        def build(design, plan, halfway, failures, sketches):
             failures.append("Nuts: step 9 failed")
             return {1: None}
 

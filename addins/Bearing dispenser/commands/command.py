@@ -7,7 +7,7 @@ import adsk.fusion
 from .. import config
 from ..lib import addinkit as futil
 from ..lib.gen import entry
-from . import build, dialog
+from . import build, constrain, dialog
 
 app = adsk.core.Application.get()
 ui = app.userInterface
@@ -95,7 +95,7 @@ def execute(args):
 
 
 def run_build(inputs):
-    """Builds what the dialog asks for, or raises. Returns what the checks of the finished bodies find wrong."""
+    """Builds what the dialog asks for, or raises. Returns what is wrong with its sketches and finished bodies."""
     global failed_from
     values, error = dialog.read_values(inputs)
     if error:
@@ -109,8 +109,9 @@ def run_build(inputs):
     if config.TEST_BUILD and adsk.core.BoolValueCommandInput.cast(inputs.itemById("fail_halfway")).value:
         failure = halfway
         failed_from = before
-    failed, wrong = [], []
-    bodies = build.build(design, plan, failure, failed)
+    failed, sketches = [], constrain.Report()
+    bodies = build.build(design, plan, failure, failed, sketches)
+    wrong = list(sketches.problems)
     names = [entry_["component"] for entry_ in plan["bodies"]]
     for number, (entry_, wanted) in enumerate(zip(plan["bodies"], expected)):
         if entry_["body"] not in bodies:

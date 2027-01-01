@@ -22,7 +22,9 @@ compare the plan with records of real decad builds, check the sketch rules and r
 After a build the add-in checks points just inside and outside every wall and end face, the kind and position of every
 face, and at a recorded size the volume. Text Commands prints `bearingdispenser fingerprint <64 hex>` and `bearingdispenser gallery <40 hex>` on load, and
 after a build one line per component with its number of bodies, one line per body with its point count, face count and
-volume, then a `lestrrat3d_bearingdispenser_create summary` line. A failed step ends its component only, and one message lists every failure.
+volume, then a `lestrrat3d_bearingdispenser_create summary` line. It also prints one line per sketch with what Fusion says about it, and how many
+of the sketches are fully constrained; a message lists any that is not. A failed step ends its component only, and one
+message lists every failure.
 
 ## License
 
