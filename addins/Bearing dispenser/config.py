@@ -2,7 +2,7 @@
 import os
 
 DEBUG = False
-GALLERY_REVISION = "5e80151806da1fecbbdfd91ad05b2619a54ddd6e"
+GALLERY_REVISION = "5442830b5ca0870ba50c3c925dbc26567a369688"
 MODEL = "bearingdispenser"
 ADDIN_NAME = os.path.basename(os.path.dirname(__file__))
 CMD_ID = "lestrrat3d_bearingdispenser_create"

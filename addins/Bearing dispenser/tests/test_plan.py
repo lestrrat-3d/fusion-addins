@@ -7,8 +7,8 @@ import unittest
 from load import gen, records, validate_cases, plan_for
 
 PLAN_LIMIT = 1e-9
-FIELDS = ("kind", "inputs", "output", "frame", "sketch", "region", "axis", "extent", "distance", "radius", "shank", "height",
-          "size")
+FIELDS = ("kind", "inputs", "output", "frame", "drawing", "sketch", "regions", "axis", "extent", "up", "down", "radius",
+          "shank", "height", "size", "matrix")
 
 
 def _turned(edge, at):

@@ -110,9 +110,12 @@ def rebuilt(data):
     for kind, *row in data["curves"]:
         if kind == "arc":
             drawing.create_arc(*(at[i] for i in row))
+        elif kind == "circle":
+            drawing.create_circle(at[row[0]], row[1])
         else:
             drawing.create_line(at[row[0]], at[row[1]]).construction = row[2]
-    drawing.add_constraint(*(sketch.Distance(c[0], at[c[1]], at[c[2]], c[3]) for c in data["constraints"]
+    drawing.add_constraint(*(sketch.new_radius(drawing.curves[c[1]], c[2]) if c[0] == "radius"
+                             else sketch.Distance(c[0], at[c[1]], at[c[2]], c[3]) for c in data["constraints"]
                              if c[0] != "arc"))
     return drawing
 
@@ -142,9 +145,13 @@ class ArcRuleTest(unittest.TestCase):
         for record in records():
             for step, op in enumerate(record["ops"]):
                 for data in [s["sketch"] for s in [op] + (op.get("sections") or []) if s.get("sketch")]:
-                    if ({c[0] for c in data["constraints"]} - {"h", "v", "arc"}
-                            or any(c[0] == "circle" for c in data["curves"])):
+                    if {c[0] for c in data["constraints"]} - {"h", "v", "arc", "radius"}:
                         continue
+                    if any(c[0] in ("h", "v") and c[1] != 0
+                           or c[0] == "radius" and data["curves"][c[1]][0] != "circle" for c in data["constraints"]):
+                        continue  # nor does it cover a distance between two points, or the radius of an arc
+                    if any(holes for _, holes in data["regions"]):
+                        continue  # the rule refuses an outline inside another
                     with self.subTest(params=record["params"], step=step):
                         drawing = rebuilt(data)
                         self.assertEqual(drawing.problem(), "")
@@ -245,8 +252,47 @@ class ArcRuleTest(unittest.TestCase):
 
         drawing = slot(second)
         self.assertEqual(drawing.solve(None), (None, None))
-        with self.assertRaises(gen("rt").GoError):
-            drawing.profiles()
+        one, other = drawing.profiles()
+        self.assertEqual((sorted(one.outer), sorted(other.outer)), ([0, 1, 2, 3], [4, 5, 6]))
+        self.assertEqual((one.holes, other.holes), ([], []))
+        self.assertAlmostEqual(other.area, 1.0)
+        self.assertEqual({id(c) for c in other.entities}, {id(c) for c in drawing.curves[4:]})
+
+    @staticmethod
+    def with_circle(x, y, radius, given=True):
+        def add(s, d, p):
+            centre = d.create_point(x, y)
+            d.add_constraint(s.new_horizontal_distance(d.origin(), centre, x),
+                             s.new_vertical_distance(d.origin(), centre, y))
+            circle = d.create_circle(centre, radius)
+            if given:
+                d.add_constraint(s.new_radius(circle, given if given is not True else radius))
+        return slot(add)
+
+    def test_a_circle_beside_an_outline(self):
+        drawing = self.with_circle(8.0, 1.0, 1.5)
+        self.assertEqual(drawing.solve(None), (None, None))
+        self.assertEqual([sorted(r.outer) for r in drawing.profiles()], [[0, 1, 2, 3], [4]])
+        self.assertAlmostEqual(drawing.profiles()[1].area, 2.25 * math.pi)
+
+    def test_circles_the_rule_refuses(self):
+        for name, drawing, word in (
+                ("no radius", self.with_circle(8.0, 1.0, 1.5, False), "without a radius"),
+                ("another radius", self.with_circle(8.0, 1.0, 1.5, 1.6), "does not match"),
+                ("across the outline", self.with_circle(5.0, 1.0, 1.5), "cross"),
+                ("touching the round end", self.with_circle(5.5, 1.0, 1.5), "cross"),
+                ("a hair from the round end", self.with_circle(5.5 + 5e-7, 1.0, 1.5), "closer")):
+            with self.subTest(name):
+                self.assertIn(word, drawing.problem())
+
+    def test_an_outline_inside_another_is_refused(self):
+        """The circle in the slot, in its round end beyond the chord, and round the whole slot."""
+        for circle in ((2.0, 1.0, 0.5), (3.9, 1.0, 0.05), (2.0, 1.0, 9.0), (-5.0, 1.0, 12.0)):
+            with self.subTest(circle):
+                drawing = self.with_circle(*circle)
+                self.assertEqual(drawing.problem(), "")
+                with self.assertRaisesRegex(gen("rt").GoError, "inside another"):
+                    drawing.profiles()
 
 
 class OutlineTest(unittest.TestCase):

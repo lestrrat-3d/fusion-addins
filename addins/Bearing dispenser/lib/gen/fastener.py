@@ -252,20 +252,19 @@ class NutParams:
 
 
 class Nut:
-    def __init__(self, body=None, hexagon=None, lower_chamfer=None, upper_chamfer=None):
+    def __init__(self, body=None, hexagon=None, chamfer=None):
         self.body = body
         self.hexagon = hexagon
-        self.lower_chamfer = lower_chamfer
-        self.upper_chamfer = upper_chamfer
+        self.chamfer = chamfer
 
     def copy(self):
-        return Nut(self.body, self.hexagon, self.lower_chamfer, self.upper_chamfer)
+        return Nut(self.body, self.hexagon, self.chamfer)
 
     def __eq__(self, other):
-        return self.body == other.body and self.hexagon == other.hexagon and self.lower_chamfer == other.lower_chamfer and self.upper_chamfer == other.upper_chamfer
+        return self.body == other.body and self.hexagon == other.hexagon and self.chamfer == other.chamfer
 
     def __hash__(self):
-        return hash((self.body, self.hexagon, self.lower_chamfer, self.upper_chamfer, ))
+        return hash((self.body, self.hexagon, self.chamfer, ))
 
 catalog = [Preset(name="M2", bolt=BoltSize(head=head_socket_cap, shank_diameter=2.0, head_height=2.0, tip_chamfer=0.25, standard_lengths=[6.0, 10.0, 16.0, 18.0, 20.0, 25.0], socket_cap=SocketCapHead(head_diameter=3.8, socket_across_flats=1.5, socket_depth=1.0, head_chamfer_width=0.2, head_chamfer_angle=30.0, underhead_radius=0.1, drill_point_angle=118.0, drill_point_base_radius=0.7, pilot_depth=0.1)), nut=NutSize(bore_diameter=2.0, across_flats=4.0, thickness=1.6, bearing_diameter=3.48)), Preset(name="M5", bolt=BoltSize(head=head_hex, shank_diameter=5.0, head_height=3.5, tip_chamfer=0.5, standard_lengths=[16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0], hex=HexHead(across_flats=8.0, bearing_diameter=6.88)), nut=NutSize(bore_diameter=5.0, across_flats=8.0, thickness=4.7, bearing_diameter=6.9))]
 
@@ -502,4 +501,4 @@ def build_nut(ctx, doc, p):
     r, err_2 = hexnut.build(ctx, doc, size.copy(), hexnut.Options(bore=True, chamfer_lower=True, chamfer_upper=True), p.placement)
     if (err_2 is not None):
         return None, gofmt.errorf("fastener: %w", err_2)
-    return Nut(body=r.body, hexagon=r.hexagon, lower_chamfer=r.lower_chamfer, upper_chamfer=r.upper_chamfer), None
+    return Nut(body=r.body, hexagon=r.hexagon, chamfer=r.chamfer), None

@@ -7,6 +7,7 @@ from . import GoError, sketch
 from .r3 import Vec
 
 ALONG = "along"
+AGAINST = "against"
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,32 @@ class SketchLine:
 class Distance:
     d: float = 0.0
     dir: str = ALONG
+
+    def copy(self):
+        return self
+
+
+@dataclass(frozen=True)
+class DistanceSide:
+    d: float = 0.0
+
+    def copy(self):
+        return self
+
+
+@dataclass(frozen=True)
+class TwoSided:
+    """One side runs along the sketch's normal, two against it."""
+    one: DistanceSide = None
+    two: DistanceSide = None
+
+    def copy(self):
+        return self
+
+
+@dataclass(frozen=True)
+class CopyTransform:
+    transform: object = None
 
     def copy(self):
         return self
@@ -69,6 +96,7 @@ class Document:
         self.ops = []
         self.bodies = []
         self.empty = []
+        self.drawings = []
 
     def add(self, op, at, **values):
         """Appends one operation and returns the body it makes."""
@@ -88,6 +116,14 @@ class Document:
         body = Body(self, len(self.ops) + 1)
         self.ops.append(dict(values, kind=op, at=at, output=body.number))
         return body
+
+    def number(self, drawing):
+        """The number of a sketch, in order of first use. Operations that share a sketch share its number."""
+        for number, known in enumerate(self.drawings):
+            if known is drawing:
+                return number + 1
+        self.drawings.append(drawing)
+        return len(self.drawings)
 
     def finish(self, body, component):
         """Records the component a finished body belongs to."""
@@ -125,10 +161,40 @@ def _joined_as(data, recorded):
     return sketch.structure(data) == sketch.structure(recorded)
 
 
-def _drawn(drawing, profile):
+def _drawn(document, drawing, *profiles):
     frame = drawing.plane.frame
     return {"frame": {"origin": frame.o.list(), "u": frame.du.list(), "v": frame.dv.list()},
-            "sketch": drawing.data(), "region": sketch.region_key(profile.outer, profile.holes)}
+            "drawing": document.number(drawing), "sketch": drawing.data(),
+            "regions": [sketch.region_key(p.outer, p.holes) for p in profiles]}
+
+
+def _heights(extent):
+    """How far an extent reaches along the sketch's normal and against it, and an error."""
+    up = down = 0.0
+    if isinstance(extent, Distance):
+        up, down = (extent.d, 0.0) if extent.dir == ALONG else (0.0, extent.d)
+        sides = (extent.d,)
+    elif isinstance(extent, TwoSided) and isinstance(extent.one, DistanceSide) and isinstance(extent.two, DistanceSide):
+        sides = up, down = extent.one.d, extent.two.d
+    else:
+        sides = ()
+    if not sides or not all(side > 0 for side in sides):
+        return {}, GoError("decad: only positive distances from the sketch are supported")
+    return {"up": up, "down": down}, None
+
+
+def _full_turn(drawing, axis, extent):
+    """The axis of a full revolution as plain numbers, and an error."""
+    frame = drawing.plane.frame
+    normal = frame.normal()
+    if isinstance(axis, SketchLine):
+        start = frame.point(axis.start.u, axis.start.v)
+        axis = ConstructionAxis(start, frame.point(axis.end.u, axis.end.v).sub(start).unit())
+    if not isinstance(extent, FullRevolution):
+        return {}, GoError("decad: only a full revolution is supported")
+    if abs(axis.dir.dot(normal)) > 1e-12 or abs(axis.origin.sub(frame.o).dot(normal)) > 1e-9:
+        return {}, GoError("decad: the revolve axis is not in the sketch plane")
+    return {"axis": {"origin": axis.origin.list(), "dir": axis.dir.list()}, "extent": "full"}, None
 
 
 class RevolveCommand:
@@ -137,20 +203,11 @@ class RevolveCommand:
         self.axis, self.extent = axis, extent
 
     def do(self, ctx, at=""):
-        frame = self.drawing.plane.frame
-        normal = frame.normal()
-        axis = self.axis
-        if isinstance(axis, SketchLine):
-            start = frame.point(axis.start.u, axis.start.v)
-            axis = ConstructionAxis(start, frame.point(axis.end.u, axis.end.v).sub(start).unit())
-        if not isinstance(self.extent, FullRevolution):
-            return None, GoError("decad: only a full revolution is supported")
-        if abs(axis.dir.dot(normal)) > 1e-12 or abs(axis.origin.sub(frame.o).dot(normal)) > 1e-9:
-            return None, GoError("decad: the revolve axis is not in the sketch plane")
-        body = self.document.add("revolve", at, inputs=[],
-                                 axis={"origin": axis.origin.list(), "dir": axis.dir.list()}, extent="full",
-                                 **_drawn(self.drawing, self.profile))
-        return body, None
+        turn, error = _full_turn(self.drawing, self.axis, self.extent)
+        if error:
+            return None, error
+        return self.document.add("revolve", at, inputs=[], **turn,
+                                 **_drawn(self.document, self.drawing, self.profile)), None
 
 
 class ExtrudeCommand:
@@ -158,11 +215,11 @@ class ExtrudeCommand:
         self.document, self.drawing, self.profile, self.extent = document, drawing, profile, extent
 
     def do(self, ctx, at=""):
-        if not (isinstance(self.extent, Distance) and self.extent.dir == ALONG and self.extent.d > 0):
-            return None, GoError("decad: only a positive distance along the normal is supported")
-        body = self.document.add("extrude", at, inputs=[], distance=self.extent.d,
-                                 **_drawn(self.drawing, self.profile))
-        return body, None
+        heights, error = _heights(self.extent)
+        if error:
+            return None, error
+        return self.document.add("extrude", at, inputs=[], **heights,
+                                 **_drawn(self.document, self.drawing, self.profile)), None
 
 
 class CutCommand:
@@ -182,15 +239,32 @@ class CutExtrudeCommand:
         self.target, self.drawing, self.profiles, self.extent = target, drawing, profiles, extent
 
     def do(self, ctx, at=""):
-        if len(self.profiles) != 1:
-            return None, GoError("decad: a cut extrude of one profile only is supported")
-        if not (isinstance(self.extent, Distance) and self.extent.dir == ALONG and self.extent.d > 0):
-            return None, GoError("decad: only a positive distance along the normal is supported")
+        heights, error = _heights(self.extent)
+        if error or not self.profiles:
+            return None, error or GoError("decad: a cut without a profile")
         if self.target.used:
             return None, GoError("decad: a body that was used up")
         self.target.used = True
-        return self.target.document.add("cutextrude", at, inputs=[self.target.number], distance=self.extent.d,
-                                        **_drawn(self.drawing, self.profiles[0])), None
+        document = self.target.document
+        return document.add("cutextrude", at, inputs=[self.target.number], **heights,
+                            **_drawn(document, self.drawing, *self.profiles)), None
+
+
+class CutRevolveCommand:
+    def __init__(self, target, drawing, profiles, axis, extent):
+        self.target, self.drawing, self.profiles = target, drawing, profiles
+        self.axis, self.extent = axis, extent
+
+    def do(self, ctx, at=""):
+        turn, error = _full_turn(self.drawing, self.axis, self.extent)
+        if error or not self.profiles:
+            return None, error or GoError("decad: a cut without a profile")
+        if self.target.used:
+            return None, GoError("decad: a body that was used up")
+        self.target.used = True
+        document = self.target.document
+        return document.add("cutrevolve", at, inputs=[self.target.number], **turn,
+                            **_drawn(document, self.drawing, *self.profiles)), None
 
 
 class LoftCommand:
@@ -198,18 +272,27 @@ class LoftCommand:
         self.document, self.drawings, self.profiles = document, drawings, profiles
 
     def do(self, ctx, at=""):
-        sections = [_drawn(drawing, profile) for drawing, profile in zip(self.drawings, self.profiles)]
+        sections = [_drawn(self.document, drawing, profile) for drawing, profile in zip(self.drawings, self.profiles)]
         return self.document.add("loft", at, inputs=[], sections=sections), None
 
 
 class CopyCommand:
     def __init__(self, source):
-        self.source = source
+        self.source, self.placement = source, None
+
+    def place(self, placement):
+        self.placement = placement
+        return self
 
     def do(self, ctx, at=""):
         if self.source.used:
             return None, GoError("decad: a body that was used up")
-        return self.source.document.add("copy", at, inputs=[self.source.number]), None
+        moved = {}
+        if self.placement is not None:
+            if not isinstance(self.placement, CopyTransform):
+                return None, GoError("decad: only a copy placed by a transform is supported")
+            moved = {"matrix": _matrix(self.placement.transform)}
+        return self.source.document.add("copy", at, inputs=[self.source.number], **moved), None
 
 
 class IntersectCommand:
@@ -249,6 +332,10 @@ class UnionCommand:
         return self.bodies[0].document.add("union", at, inputs=[b.number for b in self.bodies]), None
 
 
+def _matrix(m):
+    return {"x": m.ex.list(), "y": m.ey.list(), "z": m.ez.list(), "t": m.t.list()}
+
+
 class TransformCommand:
     def __init__(self, body, transform):
         self.body, self.transform = body, transform
@@ -257,9 +344,8 @@ class TransformCommand:
         if self.body.used:
             return None, GoError("decad: a body that was used up")
         self.body.used = True
-        m = self.transform
-        return self.body.document.add("transform", at, inputs=[self.body.number], matrix={
-            "x": m.ex.list(), "y": m.ey.list(), "z": m.ez.list(), "t": m.t.list()}), None
+        return self.body.document.add("transform", at, inputs=[self.body.number],
+                                      matrix=_matrix(self.transform)), None
 
 
 @dataclass(frozen=True)
@@ -316,6 +402,10 @@ def cut(target, tool):
 
 def cut_extrude(target, drawing, profiles, extent):
     return CutExtrudeCommand(target, drawing, profiles, extent)
+
+
+def cut_revolve(target, drawing, profiles, axis, extent):
+    return CutRevolveCommand(target, drawing, profiles, axis, extent)
 
 
 def fillet_underhead(ctx, blank, size):

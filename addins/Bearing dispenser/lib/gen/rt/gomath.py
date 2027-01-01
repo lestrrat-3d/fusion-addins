@@ -1,4 +1,5 @@
 # Part of the decad-converter runtime. Do not edit in an add-in; change the converter and regenerate.
+import functools
 import math
 
 PI = math.pi
@@ -65,6 +66,15 @@ def maximum(x, y):
     if x == 0 and y == 0:
         return y if math.copysign(1, x) < 0 else x
     return x if x > y else y
+
+
+def builtin_min(*values):
+    """Go's built-in min: NaN if any is, also beside an infinity, where math.Min gives the infinity."""
+    return math.nan if any(map(math.isnan, values)) else functools.reduce(minimum, values)
+
+
+def builtin_max(*values):
+    return math.nan if any(map(math.isnan, values)) else functools.reduce(maximum, values)
 
 
 def ceil(x):

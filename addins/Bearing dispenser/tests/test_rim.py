@@ -11,7 +11,7 @@ def rounded_plate(wall):
     """A plate 10 x 10 x 2 whose corner at (10, 10) has a radius of 1, and a wall that starts at x = wall and rises
     from it. Past the corner's start at x = 9 the wall's side cuts the top's edge and round a hair apart."""
     def op(points, curves, origin, height):
-        return {"kind": "extrude", "at": "test", "distance": height, "region": [list(range(len(curves))), []],
+        return {"kind": "extrude", "at": "test", "up": height, "down": 0.0, "regions": [[list(range(len(curves))), []]],
                 "frame": {"origin": origin, "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
                 "sketch": {"points": points, "curves": curves, "constraints": [], "regions": []}}
 
@@ -42,6 +42,24 @@ class RoundTest(unittest.TestCase):
                 outline = max(rim.loops(rim.boundary(rounded_plate(wall), rim.Plane2(up, 2.0))),
                               key=lambda loop: sum(p.length() for p in loop))
                 self.assertAlmostEqual(sum(p.length() for p in outline), 38 + math.pi / 2, places=5)
+
+
+class SpanTest(unittest.TestCase):
+    """An extrude that reaches to both sides of its sketch, with two outlines in it."""
+
+    def test_both_sides_and_both_outlines(self):
+        checks, point = gen("rt.checks"), gen("rt.r3").Vec
+        curves = [["line", i, (i + 1) % 4, False] for i in range(4)] + [["circle", 4, 1.0]]
+        prism = checks.Prism({
+            "up": 3.0, "down": 2.0, "regions": [[[0, 1, 2, 3], []], [[4], []]],
+            "frame": {"origin": [0.0, 0.0, 10.0], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
+            "sketch": {"points": [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [6.0, 1.0]], "curves": curves}})
+        for x, inside in ((1.0, True), (3.5, False), (6.0, True), (7.5, False)):
+            for z, within in ((7.9, False), (8.1, True), (12.9, True), (13.1, False)):
+                with self.subTest(x=x, z=z):
+                    self.assertEqual(prism.inside(point(x, 1.0, z)), inside and within)
+        flat = {round(s.origin.z, 9) for s, _ in prism.patches() if s.kind == "plane" and abs(s.axis.z) == 1.0}
+        self.assertEqual(flat, {8.0, 13.0})
 
 
 if __name__ == "__main__":
