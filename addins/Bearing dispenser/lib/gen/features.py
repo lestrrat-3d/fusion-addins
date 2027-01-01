@@ -71,6 +71,33 @@ def _knobs(od, features, faces):
         feature("empty place %d" % (number + 1), None, False, at(column, row), 0, 7.25, 4.0, reach=1.3)
 
 
+def _lever(feature, side, x, pivot_y, toward_middle, lever, bump):
+    """The bump on the nose, and the slot for the rubber band. The right lever is the left one turned over."""
+    nose_x, nose_y, nose = -7.283, 3.350, 6.0
+
+    def point(name, inside, dx, dy):
+        feature("%s lever %s" % (side, name), lever, inside, x + dx * toward_middle, pivot_y + dy, 1.6)
+
+    # The bump points straight ahead after the lever's full turn of 49.4 degrees. Its round has a radius of 6 - 1.25 B.
+    ahead, radius = math.radians(270 - 49.401), nose - 1.25 * bump
+    centre = nose + bump - radius
+    for angle in (0, 20, 40):
+        for what, out, inside in (("under", -0.05, True), ("beyond", 0.05, False)):
+            turned = ahead + math.radians(angle)
+            point("%s the bump at %d degrees" % (what, angle), inside,
+                  nose_x + centre * math.cos(ahead) + (radius + out) * math.cos(turned),
+                  nose_y + centre * math.sin(ahead) + (radius + out) * math.sin(turned))
+    # The slot is 1.5 wide and slants at 45 degrees up to its round end.
+    diagonal = math.sqrt(0.5)
+    for name, inside, along, across in (("slot's round end", False, 0.7, 0.0),
+                                        ("past the slot's round end", True, 0.8, 0.0),
+                                        ("slot", False, -1.5, 0.0),
+                                        ("slot's arm side", False, -1.5, 0.7), ("arm beside the slot", True, -1.5, 0.8),
+                                        ("slot's hook side", False, -1.5, -0.7),
+                                        ("hook beside the slot", True, -1.5, -0.8)):
+        point(name, inside, -3.25 + (along + across) * diagonal, 8.25 + (along - across) * diagonal)
+
+
 def named(values):
     """(features, face readings). The rim chamfers' setbacks are held by the planned faces and by the points here."""
     od = values["od"]
@@ -106,6 +133,8 @@ def named(values):
         feature(side + " gap round the collar", FLOOR, False, x + 2.7, pivot_y, 1.6)
         feature(side + " gap in the bore", lever, False, x + 2.7, pivot_y, 1.6)
         feature(side + " lever round the bore", lever, True, x + 2.9, pivot_y, 1.6)
+
+        _lever(feature, side, x, pivot_y, toward_middle, lever, values["lever_bump"])
 
     # The floor's ramps: two rounds of radius 2 with a straight 20 degree piece between, up to a 0.4 flat.
     notch = 0.3 * od

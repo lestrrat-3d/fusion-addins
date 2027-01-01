@@ -6,7 +6,7 @@ import adsk.core
 from ..lib.gen import entry, model
 
 
-def add_inputs(inputs, label, test_build):
+def add_inputs(inputs, label):
     if model.PRESETS:
         preset = inputs.addDropDownCommandInput("preset_values", "Preset",
                                                 adsk.core.DropDownStyles.TextListDropDownStyle)
@@ -24,10 +24,6 @@ def add_inputs(inputs, label, test_build):
         default = model.PRESETS[0]["values"][field["name"]]
         inputs.addValueInput(field["name"], field["label"], "mm",
                              adsk.core.ValueInput.createByString("%.17g mm" % default))
-    if model.TOGGLE:
-        inputs.addBoolValueInput(model.TOGGLE["name"], model.TOGGLE["label"], True, "", False)
-    if test_build:
-        inputs.addBoolValueInput("fail_halfway", "Fail halfway (test)", True, "", False)
     inputs.addTextBoxCommandInput("status", "", "", 2, True)
     inputs.addTextBoxCommandInput("build", "", label, 1, True)
 
@@ -54,7 +50,7 @@ def apply_preset(inputs, changed_id):
 
 def read_values(inputs):
     """The dialog's values, lengths in mm, or an error message."""
-    values = {}
+    values = dict(model.UNSHOWN)
     for field in model.FIELDS:
         if "choices" in field:
             values[field["name"]] = adsk.core.DropDownCommandInput.cast(
@@ -64,9 +60,8 @@ def read_values(inputs):
         if not item.isValidExpression:
             return None, "%s: invalid value" % field["label"]
         values[field["name"]] = item.value * 10
-    if model.TOGGLE:
-        item = adsk.core.BoolValueCommandInput.cast(inputs.itemById(model.TOGGLE["name"]))
-        values[model.TOGGLE["name"]] = 1.0 if item.value else 0.0
+    if model.TEST_ENTRY:
+        values[model.TEST_ENTRY] = 0.0  # only the tests build through it
     error = entry.validate(values)
     return (None, error) if error else (values, "")
 

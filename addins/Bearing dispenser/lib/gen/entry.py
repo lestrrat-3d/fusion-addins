@@ -16,8 +16,8 @@ def validate(values):
 def plan(values, expected=structure.EXPECTED):
     """The plan for the values, and the checks for each finished body."""
     document = decad.Document(expected)
-    toggled = bool(model.TOGGLE and values.get(model.TOGGLE["name"]))
-    body, error = model.build(document, model.make_params(values), toggled)
+    through_test_entry = bool(model.TEST_ENTRY and values.get(model.TEST_ENTRY))
+    body, error = model.build(document, model.make_params(values), through_test_entry)
     if error:
         raise error
     # A model that names no component adds its finished bodies to containers itself.
@@ -40,6 +40,7 @@ def _recorded_volumes(values):
 
 
 def _same_values(recorded, values):
+    """Whether the two sets of values make the same model. A value the dialog does not show changes nothing in it."""
     return sorted(recorded) == sorted(values) and all(
         recorded[k] == values[k] if isinstance(recorded[k], str) else abs(float(recorded[k]) - values[k]) < 1e-9
-        for k in recorded)
+        for k in recorded if k not in model.UNSHOWN)

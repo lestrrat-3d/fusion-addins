@@ -23,6 +23,9 @@ collar_round = 0.5
 lever_z = 0.1
 lever_bore = 2.8
 lever_bore_chamf = 0.7
+nose_x = -7.283
+nose_y = 3.35
+handle_rear = 9.35
 pitch = 25.7
 mid = 12.85
 body_top = 100.0
@@ -31,6 +34,10 @@ pivot_x = 7.65
 lever_thickness = 3.0
 slot_height = 3.2
 bump_height = 1.0
+travel = 6.0
+default_lever_bump = 2.0
+min_lever_bump = 0.1
+max_lever_bump = 2.0
 floor_thickness = 4.0
 bridge_slot = 1.45
 bridge_square = 1.475
@@ -74,20 +81,28 @@ class Bearing:
 
 
 class Params:
-    def __init__(self, bearing=None):
+    def __init__(self, bearing=None, lever_bump=None):
         self.bearing = bearing if bearing is not None else Bearing()
+        self.lever_bump = lever_bump
 
     def copy(self):
-        return Params(self.bearing.copy())
+        return Params(self.bearing.copy(), self.lever_bump)
 
     def __eq__(self, other):
-        return self.bearing == other.bearing
+        return self.bearing == other.bearing and self.lever_bump == other.lever_bump
 
     def __hash__(self):
-        return hash((self.bearing, ))
+        return hash((self.bearing, self.lever_bump, ))
+
+    def _lever_bump(p):
+        # models/bearingdispenser/params.go:31
+        p = p.copy()
+        if (p.lever_bump is None):
+            return default_lever_bump
+        return p.lever_bump.value
 
     def validate(p):
-        # models/bearingdispenser/params.go:32
+        # models/bearingdispenser/params.go:42
         p = p.copy()
         b = p.bearing.copy()
         if (not (((b.od >= bearing605.od) and (b.od <= bearing608.od)))):
@@ -96,10 +111,13 @@ class Params:
             return gofmt.errorf("bearingdispenser: bearing width must be from %g to %g mm, got %g", bearing605.width, bearing608.width, b.width)
         if (not (((b.bore > 0.0) and (b.bore < b.od)))):
             return gofmt.errorf("bearingdispenser: bearing bore must be above 0 and below the OD, got %g", b.bore)
+        h = p._lever_bump()
+        if (not (((h == 0.0) or ((h >= min_lever_bump) and (h <= max_lever_bump))))):
+            return gofmt.errorf("bearingdispenser: lever bump must be 0 or from %g to %g mm, got %g", min_lever_bump, max_lever_bump, h)
         return None
 
     def dimensions(p):
-        # models/bearingdispenser/params.go:89
+        # models/bearingdispenser/params.go:109
         p = p.copy()
         b = p.bearing.copy()
         d = Dimensions()
@@ -112,12 +130,14 @@ class Params:
         d.lip_z = ((b.width + bump_height) + 0.5)
         d.handle_y = (((((-((d.pivot_y + nose_radius))) * gomath.cos(swing)) + (pivot_x * gomath.sin(swing))) + rt.fdiv(b.od, 2.0)) + bearing_play)
         d.lever_end = ((pivot_x + d.outer) + 12.0)
+        d.lever_bump = p._lever_bump()
+        d.push = (travel + d.lever_bump)
         d.per_lane = int(rt.fdiv(body_top, b.width))
         return d.copy()
 
 
 class Dimensions:
-    def __init__(self, lane_width=None, outer=None, front=None, pivot_y=None, chamber=None, back=None, lip_z=None, handle_y=None, lever_end=None, per_lane=None):
+    def __init__(self, lane_width=None, outer=None, front=None, pivot_y=None, chamber=None, back=None, lip_z=None, handle_y=None, lever_end=None, lever_bump=None, push=None, per_lane=None):
         self.lane_width = lane_width if lane_width is not None else 0.0
         self.outer = outer if outer is not None else 0.0
         self.front = front if front is not None else 0.0
@@ -127,16 +147,18 @@ class Dimensions:
         self.lip_z = lip_z if lip_z is not None else 0.0
         self.handle_y = handle_y if handle_y is not None else 0.0
         self.lever_end = lever_end if lever_end is not None else 0.0
+        self.lever_bump = lever_bump if lever_bump is not None else 0.0
+        self.push = push if push is not None else 0.0
         self.per_lane = per_lane if per_lane is not None else 0
 
     def copy(self):
-        return Dimensions(self.lane_width, self.outer, self.front, self.pivot_y, self.chamber, self.back, self.lip_z, self.handle_y, self.lever_end, self.per_lane)
+        return Dimensions(self.lane_width, self.outer, self.front, self.pivot_y, self.chamber, self.back, self.lip_z, self.handle_y, self.lever_end, self.lever_bump, self.push, self.per_lane)
 
     def __eq__(self, other):
-        return self.lane_width == other.lane_width and self.outer == other.outer and self.front == other.front and self.pivot_y == other.pivot_y and self.chamber == other.chamber and self.back == other.back and self.lip_z == other.lip_z and self.handle_y == other.handle_y and self.lever_end == other.lever_end and self.per_lane == other.per_lane
+        return self.lane_width == other.lane_width and self.outer == other.outer and self.front == other.front and self.pivot_y == other.pivot_y and self.chamber == other.chamber and self.back == other.back and self.lip_z == other.lip_z and self.handle_y == other.handle_y and self.lever_end == other.lever_end and self.lever_bump == other.lever_bump and self.push == other.push and self.per_lane == other.per_lane
 
     def __hash__(self):
-        return hash((self.lane_width, self.outer, self.front, self.pivot_y, self.chamber, self.back, self.lip_z, self.handle_y, self.lever_end, self.per_lane, ))
+        return hash((self.lane_width, self.outer, self.front, self.pivot_y, self.chamber, self.back, self.lip_z, self.handle_y, self.lever_end, self.lever_bump, self.push, self.per_lane, ))
 
 
 class point:
@@ -290,7 +312,7 @@ class builder:
         return floor, None
 
     def lever(b, d):
-        # models/bearingdispenser/lever.go:73
+        # models/bearingdispenser/lever.go:102
         d = d.copy()
         edges = lever_outline(d.copy())
         for i in range(len(edges)):
@@ -309,13 +331,13 @@ class builder:
         if (err is not None):
             return None, gofmt.errorf("lever bore: %w", err)
         b.sketches = (b.sketches + [s])
-        out, err = decad.cut(lever, bore).do(b.ctx, at="models/bearingdispenser/lever.go:100")
+        out, err = decad.cut(lever, bore).do(b.ctx, at="models/bearingdispenser/lever.go:129")
         if (err is not None):
             return None, gofmt.errorf("cut lever bore: %w", err)
         return out, None
 
     def extrude(b, origin, u, v, edges, length):
-        # models/bearingdispenser/sketch.go:113
+        # models/bearingdispenser/sketch.go:117
         origin = origin.copy()
         u = u.copy()
         v = v.copy()
@@ -346,20 +368,20 @@ class builder:
             profile = c
         if (profile is None):
             return None, gofmt.errorf("sketch has no valid profile")
-        return decad.extrude(b.doc, s, profile, decad.Distance(d=units.millimeters(length), dir=decad.ALONG)).do(b.ctx, at="models/bearingdispenser/sketch.go:148")
+        return decad.extrude(b.doc, s, profile, decad.Distance(d=units.millimeters(length), dir=decad.ALONG)).do(b.ctx, at="models/bearingdispenser/sketch.go:152")
 
     def prism(b, z0, z1, edges):
-        # models/bearingdispenser/sketch.go:152
+        # models/bearingdispenser/sketch.go:156
         return b.extrude(r3.Vec(z=z0), r3.Vec(x=1.0), r3.Vec(y=1.0), edges, (z1 - z0))
 
     def cut_prisms(b, body, *tools):
-        # models/bearingdispenser/sketch.go:164
+        # models/bearingdispenser/sketch.go:168
         for t in tools:
             t = t.copy()
             cutter, err = b.prism(t.z0, t.z1, t.edges)
             if (err is not None):
                 return None, gofmt.errorf("%s: %w", t.what, err)
-            body, err = decad.cut(body, cutter).do(b.ctx, at="models/bearingdispenser/sketch.go:170")
+            body, err = decad.cut(body, cutter).do(b.ctx, at="models/bearingdispenser/sketch.go:174")
             if (err is not None):
                 return None, gofmt.errorf("cut %s: %w", t.what, err)
         return body, None
@@ -587,27 +609,63 @@ def notch_half(b):
     return (0.3 * b.od)
 
 
+def degrees(x, y):
+    # models/bearingdispenser/lever.go:21
+    return rt.fdiv((gomath.atan2(y, x) * 180.0), gomath.PI)
+
+
 def lever_outline(d):
-    # models/bearingdispenser/lever.go:20
+    # models/bearingdispenser/lever.go:25
     d = d.copy()
     hf, l = d.handle_y, d.lever_end
-    def local_func(x, y):
-        return rt.fdiv((gomath.atan2(y, x) * 180.0), gomath.PI)
-    degrees = local_func
-    span = gomath.hypot(-7.283, 3.35)
+    span = gomath.hypot(nose_x, nose_y)
     ra, rb = 5.8, 7.0
     along = rt.fdiv(((((ra * ra) - (rb * rb)) + (span * span))), ((2.0 * span)))
     off = gomath.sqrt(((ra * ra) - (along * along)))
-    ux, uy = rt.fdiv(-7.283, span), rt.fdiv(3.35, span)
+    ux, uy = rt.fdiv(nose_x, span), rt.fdiv(nose_y, span)
     nx, ny = ((along * ux) - (off * uy)), ((along * uy) + (off * ux))
     tail_y = gomath.sqrt(24.84)
-    reach, rise = 7.5, (4.85 - hf)
-    fx = (-7.283 - gomath.sqrt(((reach * reach) - (rise * rise))))
-    fy = (hf - 1.5)
-    b = degrees((fx - -7.283), (fy - 3.35))
-    turn = gomath.atan2(4.55, 3.8)
-    tail_round = (-4.2 + (0.8 * gomath.tan(rt.fdiv(turn, 2.0))))
-    return [arc(0.0, 0.0, 4.8, degrees(4.25, tail_y), True), arc(nx, ny, 1.0, degrees((-nx), (-ny)), False), arc(-7.283, 3.35, nose_radius, degrees((nx - -7.283), (ny - 3.35)), True), arc(fx, fy, 1.5, (b + 180.0), False), line(fx, hf), arc(((-l) + 2.5), (hf + 2.5), 2.5, 270.0, True), line((-l), (hf + 2.5)), arc(((-l) + 2.5), 6.85, 2.5, 180.0, True), line(((-l) + 2.5), 9.35), line(-8.0, 9.35), arc(tail_round, 5.6, 0.8, (270.0 - rt.fdiv((turn * 180.0), gomath.PI)), False), line(tail_round, 4.8), arc(-2.75, 6.55, 1.75, 270.0, False), line(-1.0, 6.55), arc(-1.6, 8.8, 0.6, 0.0, False), line(-1.6, 9.4), arc(-2.2, 10.2, 0.8, 270.0, True), line(-2.2, 11.0), arc(1.5, 10.0, 1.0, 90.0, True), line(2.5, 10.0), arc(4.25, tail_y, 1.75, 180.0, False)]
+    out = [arc(0.0, 0.0, 4.8, degrees(4.25, tail_y), True), arc(nx, ny, 1.0, degrees((-nx), (-ny)), False), arc(nose_x, nose_y, nose_radius, degrees((nx - nose_x), (ny - nose_y)), True)]
+    out = (out + list(nose_front(hf, d.lever_bump)))
+    out = (out + [arc(((-l) + 2.5), (hf + 2.5), 2.5, 270.0, True), line((-l), (hf + 2.5)), arc(((-l) + 2.5), 6.85, 2.5, 180.0, True), line(((-l) + 2.5), handle_rear)])
+    out = (out + list(band_slot()))
+    return (out + [line(2.5, 10.0), arc(4.25, tail_y, 1.75, 180.0, False)])
+
+
+def nose_front(hf, bump):
+    # models/bearingdispenser/lever.go:60
+    radius = (nose_radius - (1.25 * bump))
+    ahead = 3.850178876606971
+    sin, cos = gomath.sincos(ahead)
+    reach = ((nose_radius + bump) - radius)
+    cx, cy = (nose_x + (reach * cos)), (nose_y + (reach * sin))
+    y = (hf - 1.5)
+    x = (cx - gomath.sqrt(((((radius + 1.5)) * ((radius + 1.5))) - (((y - cy)) * ((y - cy))))))
+    out = []
+    if (bump > 0.0):
+        flank = rt.fdiv((((ahead + gomath.acos(0.5555555555555556))) * 180.0), gomath.PI)
+        out = (out + [edge(at=arc(nose_x, nose_y, nose_radius, flank, True).at.copy()), arc(cx, cy, radius, flank, True)])
+    return (out + [arc(x, y, 1.5, degrees((cx - x), (cy - y)), False), line(x, hf)])
+
+
+def band_slot():
+    # models/bearingdispenser/lever.go:79
+    side = 0.5303300858899106
+    handle = corner(x=-8.0, y=handle_rear, r=1.0)
+    root = corner(x=-5.484, y=4.956, r=0.5)
+    far = corner(x=(-3.25 + side), y=(8.25 - side), r=0.0)
+    near = corner(x=(-3.25 - side), y=(8.25 + side), r=0.0)
+    tip = corner(x=-5.89, y=6.671, r=0.2)
+    mouth = corner(x=-7.554, y=9.576, r=0.5)
+    back = corner(x=-6.299, y=11.0, r=1.32)
+    inside = corner(x=2.5, y=11.0, r=1.0)
+    out = round_corner(corner(x=-20.0, y=handle_rear, r=0.0), handle.copy(), root.copy())
+    out = (out + list(round_corner(handle.copy(), root.copy(), far.copy())))
+    out = (out + [arc(-3.25, 8.25, 0.75, -45.0, False), line(near.x, near.y)])
+    out = (out + list(round_corner(near.copy(), tip.copy(), mouth.copy())))
+    out = (out + list(round_corner(tip.copy(), mouth.copy(), back.copy())))
+    out = (out + list(round_corner(mouth.copy(), back.copy(), inside.copy())))
+    return (out + list(round_corner(back.copy(), inside.copy(), corner(x=2.5, y=5.0, r=0.0))[:1]))
 
 
 def line(x, y):
@@ -630,25 +688,32 @@ def rounded(*corners):
         if (q.r == 0.0):
             out = (out + [line(q.x, q.y)])
             continue
-        p, next = corners[rt.imod((((i + n) - 1)), n)].copy(), corners[rt.imod(((i + 1)), n)].copy()
-        ux, uy = unit((p.x - q.x), (p.y - q.y))
-        vx, vy = unit((next.x - q.x), (next.y - q.y))
-        half = rt.fdiv(gomath.acos(((ux * vx) + (uy * vy))), 2.0)
-        along, away = rt.fdiv(q.r, gomath.tan(half)), rt.fdiv(q.r, gomath.sin(half))
-        bx, by = unit((ux + vx), (uy + vy))
-        cw = (((((q.x - p.x)) * ((next.y - q.y))) - (((q.y - p.y)) * ((next.x - q.x)))) < 0.0)
-        out = (out + [edge(at=point(x=(q.x + (along * ux)), y=(q.y + (along * uy))), arc=True, cw=cw, c=point(x=(q.x + (away * bx)), y=(q.y + (away * by)))), line((q.x + (along * vx)), (q.y + (along * vy)))])
+        out = (out + list(round_corner(corners[rt.imod((((i + n) - 1)), n)].copy(), q.copy(), corners[rt.imod(((i + 1)), n)].copy())))
     return out
 
 
+def round_corner(p, q, next):
+    # models/bearingdispenser/sketch.go:51
+    p = p.copy()
+    q = q.copy()
+    next = next.copy()
+    ux, uy = unit((p.x - q.x), (p.y - q.y))
+    vx, vy = unit((next.x - q.x), (next.y - q.y))
+    half = rt.fdiv(gomath.acos(((ux * vx) + (uy * vy))), 2.0)
+    along, away = rt.fdiv(q.r, gomath.tan(half)), rt.fdiv(q.r, gomath.sin(half))
+    bx, by = unit((ux + vx), (uy + vy))
+    cw = (((((q.x - p.x)) * ((next.y - q.y))) - (((q.y - p.y)) * ((next.x - q.x)))) < 0.0)
+    return [edge(at=point(x=(q.x + (along * ux)), y=(q.y + (along * uy))), arc=True, cw=cw, c=point(x=(q.x + (away * bx)), y=(q.y + (away * by)))), line((q.x + (along * vx)), (q.y + (along * vy)))]
+
+
 def unit(x, y):
-    # models/bearingdispenser/sketch.go:59
+    # models/bearingdispenser/sketch.go:63
     l = gomath.hypot(x, y)
     return rt.fdiv(x, l), rt.fdiv(y, l)
 
 
 def polygon(*xy):
-    # models/bearingdispenser/sketch.go:64
+    # models/bearingdispenser/sketch.go:68
     out = [edge() for _ in range(len(xy))]
     for i, p in enumerate(xy):
         p = p.copy()
@@ -657,7 +722,7 @@ def polygon(*xy):
 
 
 def draw(s, edges):
-    # models/bearingdispenser/sketch.go:74
+    # models/bearingdispenser/sketch.go:78
     n = len(edges)
     points = [None for _ in range(n)]
     for i, e in enumerate(edges):

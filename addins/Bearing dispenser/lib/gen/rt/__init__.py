@@ -96,6 +96,16 @@ def bind(method, receiver):
     return lambda *args: method(receiver, *args)
 
 
+class Given:
+    """A pointer to a value of its own, for a Go field that may be left out. Zero is a value here, not a missing one."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def copy(self):
+        return self
+
+
 class Ref:
     """A pointer to a field: what Go's &x.f is when f is not a struct."""
 

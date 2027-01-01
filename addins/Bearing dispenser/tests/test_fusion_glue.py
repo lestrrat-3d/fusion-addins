@@ -731,7 +731,8 @@ def load_build(log):
     core.Point3D = Point3D
     core.Matrix3D = types.SimpleNamespace(create=Matrix3D)
     core.Vector3D = types.SimpleNamespace(create=Point3D)
-    core.ValueInput = types.SimpleNamespace(createByReal=lambda v: v)
+    core.ValueInput = types.SimpleNamespace(createByReal=lambda v: v, createByString=lambda text: text)
+    core.DropDownStyles = types.SimpleNamespace(TextListDropDownStyle=0)
     core.ObjectCollection = types.SimpleNamespace(create=Collection)
     core.Plane, core.Cylinder, core.Cone = caster("plane"), caster("cylinder"), caster("cone")
     core.Torus, core.Circle3D = caster("torus"), caster("circle")
@@ -830,11 +831,9 @@ class FusionGlueTest(unittest.TestCase):
                                 self.build.check_faces(self.finished_all(wrong)[number], wanted["faces"])
 
     def test_reports_the_step_that_failed(self):
-        def fail():
-            raise self.build.BuildError("failed on purpose")
-
-        with self.assertRaisesRegex(self.build.BuildError, "failed on purpose"):
-            self.build.build(design(self.log), self.plan, fail)
+        plan = dict(self.plan, ops=[dict(self.plan["ops"][0], kind="no such step")] + self.plan["ops"][1:])
+        with self.assertRaisesRegex(self.build.BuildError, "^step 1, no such step at "):
+            self.build.build(design(self.log), plan)
 
     def test_a_failed_step_leaves_the_other_components_to_finish(self):
         names = list(dict.fromkeys(entry["component"] for entry in self.plan["bodies"]))
@@ -845,7 +844,7 @@ class FusionGlueTest(unittest.TestCase):
         plan = dict(self.plan, ops=list(self.plan["ops"]))
         plan["ops"][number] = dict(plan["ops"][number], kind="no such step")
         failures = []
-        built = self.build.build(design(self.log, plan), plan, None, failures)
+        built = self.build.build(design(self.log, plan), plan, failures)
         self.assertEqual(len(failures), 1)
         self.assertIn("%s: step %d, no such step" % (names[1], number + 1), failures[0])
         for entry in plan["bodies"]:
@@ -1094,6 +1093,53 @@ class SketchConstraintTest(unittest.TestCase):
         self.assertIn("no Fusion call", report.problems[0])
 
 
+class DialogTest(unittest.TestCase):
+    """The dialog shows the model's own settings and nothing else."""
+
+    def test_only_the_settings_of_the_model(self):
+        load_build([])
+        sys.modules.pop(NAME + ".commands.dialog", None)
+        dialog = __import__(NAME + ".commands.dialog", fromlist=["dialog"])
+        added = []
+
+        class Inputs:
+            def __getattr__(self, call):
+                if not call.startswith("add"):
+                    raise AttributeError(call)
+
+                def add(name, *rest):
+                    added.append(name)
+                    return types.SimpleNamespace(listItems=types.SimpleNamespace(add=lambda *item: None))
+                return add
+
+        dialog.add_inputs(Inputs(), "Build: 0123456789ab")
+        model = gen("model")
+        presets = ["preset_values"] if model.PRESETS else []
+        self.assertEqual(added, presets + [field["name"] for field in model.FIELDS] + ["status", "build"])
+        for preset in model.PRESETS:
+            self.assertEqual(sorted(preset["values"]), sorted(field["name"] for field in model.FIELDS))
+
+    def test_what_the_dialog_reads(self):
+        """With a preset's values in its fields, the plan's input check passes and the recorded volumes are found."""
+        load_build([])
+        sys.modules.pop(NAME + ".commands.dialog", None)
+        dialog = __import__(NAME + ".commands.dialog", fromlist=["dialog"])
+        model, core = gen("model"), sys.modules["adsk.core"]
+        for name in ("ValueCommandInput", "DropDownCommandInput"):
+            if not hasattr(core, name):
+                setattr(core, name, types.SimpleNamespace())
+            if not hasattr(getattr(core, name), "cast"):
+                getattr(core, name).cast = lambda item: item
+        for preset in model.PRESETS:
+            fields = {name: types.SimpleNamespace(isValidExpression=True, value=None if isinstance(value, str) else
+                                                  value / 10, selectedItem=types.SimpleNamespace(name=value))
+                      for name, value in preset["values"].items()}
+            values, error = dialog.read_values(types.SimpleNamespace(itemById=fields.get))
+            self.assertEqual(error, "")
+            with self.subTest(preset["label"]):
+                self.assertEqual(len(gen()._recorded_volumes(values)), len(plan_for(values)[0]["bodies"]))
+
+
 class FailureMessageTest(unittest.TestCase):
     """A failed command must show its error in a message box and tell Fusion to undo it."""
 
@@ -1106,11 +1152,9 @@ class FailureMessageTest(unittest.TestCase):
         self.command.build_label = "Build: 0123456789ab"
         self.command.dialog = types.SimpleNamespace(read_values=lambda inputs: ({}, ""))
         self.command.entry = types.SimpleNamespace(plan=lambda values: ({"bodies": []}, []))
-        self.command.counts = lambda design: ""
         self.command.app.activeProduct = object()
-        unticked = types.SimpleNamespace(value=False)
         self.args = types.SimpleNamespace(executeFailed=False, executeFailedMessage="", command=types.SimpleNamespace(
-            commandInputs=types.SimpleNamespace(itemById=lambda name: unticked)))
+            commandInputs=None))
 
     def failed_with(self, message):
         self.command.execute(self.args)
@@ -1137,7 +1181,7 @@ class FailureMessageTest(unittest.TestCase):
         self.failed_with("Open a Fusion design first.")
 
     def test_a_loose_sketch_is_shown(self):
-        def build(design, plan, halfway, failures, sketches):
+        def build(design, plan, failures, sketches):
             sketches.problems.append("sketch 1 for x.go:1: not fully constrained, free: point 2")
             return {}
 
@@ -1164,7 +1208,7 @@ class FailureMessageTest(unittest.TestCase):
             self.assertIn(line, shown)
 
     def test_a_failed_step_and_a_wrong_body_undo_the_build(self):
-        def build(design, plan, halfway, failures, sketches):
+        def build(design, plan, failures, sketches):
             failures.append("Nuts: step 9 failed")
             return {1: None}
 

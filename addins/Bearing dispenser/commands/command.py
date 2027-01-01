@@ -14,8 +14,6 @@ ui = app.userInterface
 handlers = []
 BOX_LINES = 30
 build_label = "Build: unknown"
-# Set by a failed execute and reported once Fusion has undone it.
-failed_from = None
 
 
 def start(label):
@@ -42,7 +40,7 @@ def stop():
 
 def created(args):
     command = args.command
-    dialog.add_inputs(command.commandInputs, build_label, config.TEST_BUILD)
+    dialog.add_inputs(command.commandInputs, build_label)
     futil.add_handler(command.inputChanged, changed, local_handlers=handlers)
     futil.add_handler(command.validateInputs, validate, local_handlers=handlers)
     futil.add_handler(command.execute, execute, local_handlers=handlers)
@@ -57,16 +55,6 @@ def changed(args):
 
 def validate(args):
     args.areInputsValid = not dialog.read_values(args.inputs)[1]
-
-
-def counts(design):
-    """Bodies, components and timeline items, to show that a failed build left nothing."""
-    bodies = sum(c.bRepBodies.count for c in design.allComponents)
-    return "bodies=%d components=%d timeline=%d" % (bodies, design.allComponents.count, design.timeline.count)
-
-
-def halfway():
-    raise build.BuildError("failed on purpose")
 
 
 def show(heading, lines):
@@ -96,7 +84,6 @@ def execute(args):
 
 def run_build(inputs):
     """Builds what the dialog asks for, or raises. Returns what is wrong with its sketches and finished bodies."""
-    global failed_from
     values, error = dialog.read_values(inputs)
     if error:
         raise build.BuildError(error)
@@ -104,13 +91,8 @@ def run_build(inputs):
     if design is None:
         raise build.BuildError("Open a Fusion design first.")
     plan, expected = entry.plan(values)
-    before = counts(design)
-    failure = None
-    if config.TEST_BUILD and adsk.core.BoolValueCommandInput.cast(inputs.itemById("fail_halfway")).value:
-        failure = halfway
-        failed_from = before
     failed, sketches = [], constrain.Report()
-    bodies = build.build(design, plan, failure, failed, sketches)
+    bodies = build.build(design, plan, failed, sketches)
     wrong = list(sketches.problems)
     names = [entry_["component"] for entry_ in plan["bodies"]]
     for number, (entry_, wanted) in enumerate(zip(plan["bodies"], expected)):
@@ -132,10 +114,4 @@ def run_build(inputs):
 
 
 def destroyed(args):
-    global failed_from
     handlers.clear()
-    if failed_from is not None:
-        design = adsk.fusion.Design.cast(app.activeProduct)
-        futil.log("%s failed build before: %s" % (config.CMD_ID, failed_from), force_console=True)
-        futil.log("%s failed build after:  %s" % (config.CMD_ID, counts(design)), force_console=True)
-        failed_from = None
