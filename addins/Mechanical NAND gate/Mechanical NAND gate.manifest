@@ -1,0 +1,13 @@
+{
+    "author": "lestrrat-3d",
+    "autodeskProduct": "Fusion",
+    "description": {
+        "": "A NAND gate that computes with sliding parts"
+    },
+    "editEnabled": true,
+    "id": "c8ef710a-7107-49df-8fea-1b98d61a65b1",
+    "runOnStartup": false,
+    "supportedOS": "windows|mac",
+    "type": "addin",
+    "version": ""
+}
