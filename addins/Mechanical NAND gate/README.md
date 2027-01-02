@@ -6,7 +6,7 @@ A NAND gate that computes with sliding parts.
 
 ## Gallery revision
 
-The add-in translates `models/nandgate` at gallery revision `5b2106f7701683ff1434112cd06b2d86aad5bc0a`.
+The add-in translates `models/nandgate` at gallery revision `948cf0fbcbea57cb18a81dd6be943982980fbb2a`.
 
 ## Install
 

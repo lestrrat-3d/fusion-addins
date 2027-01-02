@@ -3,14 +3,17 @@
 is fully constrained, and the checks notice a body that differs from decad's."""
 
 import math
+import random
 import sys
 import types
 import unittest
+import unittest.mock
 
 from load import gen, plan_for, records, validate_cases
-from standins import NAME, PLANES, Component, freedom, load_build
+from standins import NAME, PLANES, Component, design, freedom, load_build
 
 PLAN_LIMIT = 1e-9
+SHORT_LINE = 0.03  # mm; a build with lines of 0.044 mm was taken
 FIELDS = ("kind", "inputs", "output", "frame", "drawing", "sketch", "regions", "axis", "extent", "start", "up", "down",
           "taper", "size", "matrix")
 
@@ -65,6 +68,11 @@ class SketchConstraintTest(unittest.TestCase):
             for section in op.get("sections") or ([op] if "sketch" in op else []):
                 drawing = self.build.draw(Component([]), section, report)[0]
                 self.assertEqual(freedom(drawing), (0, 0), "step %d, (free, spare)" % (step + 1))
+                # Fusion refused to hold a point at the end of a line of 0.02 mm.
+                points = section["sketch"]["points"]
+                short = min((math.dist(points[c[1]], points[c[2]]) for c in section["sketch"]["curves"]
+                             if c[0] == "line"), default=1.0)
+                self.assertGreater(short, SHORT_LINE, "step %d at %s has a very short line" % (step + 1, op["at"]))
                 self.assertEqual(drawing.sketchDimensions.repeated, [], "step %d" % (step + 1))
                 count += 1
         self.assertEqual(report.problems, [])
@@ -123,6 +131,107 @@ class MeasureTest(unittest.TestCase):
         found = self.build.compare_step(1, op, ops, body(10000.0), 10000.0)
         self.assertEqual(len(found), 1, found)
         self.assertIn("changed the volume", found[0])
+
+
+class ShorterPlanTest(unittest.TestCase):
+    """The plan in fewer features makes the recorded bodies at the recorded places."""
+
+    def setUp(self):
+        self.log = []
+        self.build = load_build(self.log)
+
+    def recorded_place(self, ops, number):
+        """The body before its copies and moves, and the matrices of those, the first one first."""
+        motions = []
+        while ops[number - 1]["kind"] in ("copy", "transform"):
+            motions.insert(0, ops[number - 1].get("matrix"))
+            number = ops[number - 1]["inputs"][0]
+        return number, [m for m in motions if m]
+
+    def test_every_body_is_where_the_record_has_it(self):
+        r3, shorten = gen("rt.r3"), gen("rt.shorten").shorten
+        for record in records():
+            with self.subTest(build=record["params"]):
+                plan, _ = plan_for(record["params"])
+                short = shorten(plan)
+                self.assertEqual((len(short["ops"]), short["bodies"]), (len(plan["ops"]), plan["bodies"]))
+                self.assertFalse([op for op in short["ops"] if op["kind"] in ("copy", "transform")])
+                seen = {}
+                for name, placed in short["placed"].items():
+                    for number, matrix in placed["places"]:
+                        seen[number] = name
+                        source, motions = self.recorded_place(plan["ops"], number)
+                        self.assertEqual(source, placed["source"])
+                        for corner in ((0, 0, 0), (7, 0, 0), (0, 7, 0), (0, 0, 7)):
+                            want = r3.Vec(*corner)
+                            for m in motions:
+                                want = r3.Transform(*(r3.Vec(*m[k]) for k in ("x", "y", "z", "t"))).apply(want)
+                            got = r3.Transform(*(r3.Vec(*matrix[k]) for k in ("x", "y", "z", "t"))).apply(
+                                r3.Vec(*corner))
+                            self.assertLess(got.sub(want).length(), PLAN_LIMIT)
+                for entry in plan["bodies"]:
+                    self.assertEqual(seen.get(entry["body"], entry["component"]), entry["component"])
+
+    def test_each_body_keeps_its_shape(self):
+        """The stand-ins carry out the plan both ways. The solids agree at points round every sketch corner."""
+        checks, r3, shorten = gen("rt.checks"), gen("rt.r3"), gen("rt.shorten").shorten
+        plan, _ = plan_for(records()[0]["params"])
+        short, drop = shorten(plan), lambda op: {k: v for k, v in op.items() if k != "measured"}
+        solids = {}
+        for name, one in (("long", plan), ("short", short)):
+            report = sys.modules[NAME + ".commands.constrain"].Report()
+            # A chamfer needs edges that the stand-ins do not have: it passes its body on here.
+            with unittest.mock.patch.object(self.build, "chamfer", lambda component, body, op: body):
+                bodies = self.build.build(design(self.log), dict(one, ops=[drop(op) for op in one["ops"]]),
+                                          report=report)
+            self.assertEqual(report.problems, [], name)
+            solids[name] = {}
+            for entry in one["bodies"]:
+                found = bodies[entry["body"]]
+                solids[name][entry["body"]] = found.solid if name == "long" or not hasattr(found, "occurrence") else (
+                    checks.Moved(found.body.solid, found.occurrence.matrix))
+        rng = random.Random(1)
+        for number, recorded in ((e["body"], plan["ops"][e["body"] - 1]["measured"]) for e in plan["bodies"]):
+            low, high = recorded["min"], recorded["max"]
+            points = [r3.Vec(*(rng.uniform(a, b) for a, b in zip(low, high))) for _ in range(40)]
+            self.assertEqual([solids["long"][number].inside(p) for p in points],
+                             [solids["short"][number].inside(p) for p in points], "body %d" % number)
+
+    def test_fewer_features(self):
+        plan, _ = plan_for(records()[0]["params"])
+        short = gen("rt.shorten").shorten(plan)
+        left = [op["kind"] for op in short["ops"] if op["kind"] != "none"]
+        self.assertLess(len(left), len(plan["ops"]))
+        self.assertNotIn("union", left)
+        self.assertEqual(sum(len(p["places"]) for p in short["placed"].values()), len(plan["bodies"]))
+
+
+class PlacedBodyTest(unittest.TestCase):
+    """A body at an occurrence is judged by the occurrence's own box, in the whole model's space."""
+
+    def setUp(self):
+        self.build = load_build([])
+        self.wanted = {"component": "part", "volume": 1.0, "volume_bound": 0.0, "min": [9, 0, 0], "max": [10, 1, 1],
+                       "bounds_bound": 0.0}
+
+    def check(self, low, high):
+        self.build.check(self.build.Placed(body(1.0), body(1.0, low, high)), self.wanted)
+
+    def test_the_place_decides(self):
+        self.check((9, 0, 0), (10, 1, 1))
+        with self.assertRaisesRegex(self.build.BuildError, "min corner"):
+            self.check((8, 0, 0), (10, 1, 1))
+
+    def test_the_command_builds_the_shorter_plan(self):
+        sys.modules.pop(NAME + ".commands.command", None)
+        command = __import__(NAME + ".commands.command", fromlist=["command"])
+        command.dialog = types.SimpleNamespace(read_values=lambda inputs: (records()[0]["params"], ""))
+        command.app.activeProduct = object()
+        plan, built = plan_for(records()[0]["params"])[0], []
+        command.build = types.SimpleNamespace(BuildError=self.build.BuildError, check=None,
+                                              build=lambda design, plan, *rest: built.append(plan) or {})
+        self.assertEqual(command.run_build(None), [])
+        self.assertEqual(built[0]["ops"], gen("rt.shorten").shorten(plan)["ops"])
 
 
 class OwnerTest(unittest.TestCase):

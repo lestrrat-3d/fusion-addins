@@ -208,15 +208,14 @@ def find_profile(drawing, curves, region):
     return found[0]
 
 
-def revolve(component, op, report, target=None):
-    """Revolves a new body, or with a target, cuts the revolution from it."""
+def revolve(component, op, report, target=None, join=False):
+    """Revolves a new body, or with a target, cuts the revolution from it or joins it to it."""
     drawing, curves = drawn(component, op, report)
     axis = origin_axis(component, op["axis"]) or curves["axis"]
     features = component.features.revolveFeatures
-    definition = require(features.createInput(find_profiles(drawing, curves, op["regions"]), axis, _operation(target)),
-                         "define revolve")
-    if target:
-        definition.participantBodies = [target]
+    definition = require(features.createInput(find_profiles(drawing, curves, op["regions"]), axis,
+                                              _operation(target, join)), "define revolve")
+    _take_part(component, definition, target, join)
     require(definition.setAngleExtent(False, adsk.core.ValueInput.createByReal(2 * math.pi)), "set the angle")
     feature = require(features.add(definition), "revolve")
     body = only_body(feature, "revolved")
@@ -224,9 +223,20 @@ def revolve(component, op, report, target=None):
     return body
 
 
-def _operation(target):
-    return (adsk.fusion.FeatureOperations.CutFeatureOperation if target
-            else adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
+def _operation(target, join):
+    kinds = adsk.fusion.FeatureOperations
+    if not target:
+        return kinds.NewBodyFeatureOperation
+    return kinds.JoinFeatureOperation if join else kinds.CutFeatureOperation
+
+
+def _take_part(component, definition, target, join):
+    """Keeps a cut or a join to its target. The reference gives participantBodies for a cut only, so a join is made only
+    where its target is the component's one body."""
+    if target and not join:
+        definition.participantBodies = [target]
+    elif target and component.bRepBodies.count != 1:
+        raise BuildError("the component holds %d bodies, and a join needs its target alone" % component.bRepBodies.count)
 
 
 def _reach(drawing, op):
@@ -260,14 +270,13 @@ def _set_extent(definition, start, along, against, taper=0.0):
                                         else directions.NegativeExtentDirection, *lean), "set the distance")
 
 
-def extrude(component, op, report, target=None):
-    """Extrudes a new body, or with a target, cuts the extrusion from it."""
+def extrude(component, op, report, target=None, join=False):
+    """Extrudes a new body, or with a target, cuts the extrusion from it or joins it to it."""
     drawing, curves = drawn(component, op, report)
     features = component.features.extrudeFeatures
-    definition = require(features.createInput(find_profiles(drawing, curves, op["regions"]), _operation(target)),
-                         "define extrude")
-    if target:
-        definition.participantBodies = [target]
+    definition = require(features.createInput(find_profiles(drawing, curves, op["regions"]),
+                                              _operation(target, join)), "define extrude")
+    _take_part(component, definition, target, join)
     _set_extent(definition, *_reach(drawing, op), op.get("taper", 0.0))
     feature = require(features.add(definition), "extrude")
     body = only_body(feature, "extruded")
@@ -309,16 +318,22 @@ def copy(component, source):
     return only_body(feature, "copied")
 
 
+def _motion(matrix):
+    """The plan's matrix as Fusion's."""
+    transform = adsk.core.Matrix3D.create()
+    origin = adsk.core.Point3D.create(*(c / 10 for c in matrix["t"]))
+    axes = [adsk.core.Vector3D.create(*matrix[k]) for k in ("x", "y", "z")]
+    require(transform.setWithCoordinateSystem(origin, *axes), "define the motion")
+    return transform
+
+
 def move(component, body, matrix):
     """Moves a body by the plan's matrix. A free move applies it in the top-level frame, which is the component's own
     only because every component sits at the origin. A motion that moves nothing makes no feature: the reference does
     not say whether Fusion accepts one."""
     if (matrix["x"], matrix["y"], matrix["z"], matrix["t"]) == ([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]):
         return body
-    transform = adsk.core.Matrix3D.create()
-    origin = adsk.core.Point3D.create(*(c / 10 for c in matrix["t"]))
-    axes = [adsk.core.Vector3D.create(*matrix[k]) for k in ("x", "y", "z")]
-    require(transform.setWithCoordinateSystem(origin, *axes), "define the motion")
+    transform = _motion(matrix)
     bodies = adsk.core.ObjectCollection.create()
     require(bodies.add(body), "collect the body")
     features = component.features.moveFeatures
@@ -601,6 +616,7 @@ def check_measured(body, expected, label):
 def owners(plan):
     """The component of each body number: a body that a step uses up belongs to its result's component."""
     out = {b["body"]: b["component"] for b in plan["bodies"]}
+    out.update((placed["source"], name) for name, placed in plan.get("placed", {}).items())
     for op in reversed(plan["ops"]):
         if op["kind"] == "remove":
             continue
@@ -613,6 +629,33 @@ def owners(plan):
     return out
 
 
+class Placed:
+    """One occurrence of a component that holds one body, as a body at the occurrence's place."""
+
+    def __init__(self, body, occurrence):
+        self.body, self.occurrence = body, occurrence
+
+    @property
+    def faces(self):
+        return self.body.faces
+
+    def getPhysicalProperties(self, accuracy):
+        return self.body.getPhysicalProperties(accuracy)
+
+    @property
+    def preciseBoundingBox(self):
+        return self.occurrence.preciseBoundingBox
+
+
+def place(design, first, placed, bodies):
+    """Adds the component's other occurrences, and files each planned body. The component was built in the first."""
+    occurrences = design.rootComponent.occurrences
+    for count, (number, matrix) in enumerate(placed["places"]):
+        occurrence = first if count == 0 else require(
+            occurrences.addExistingComponent(first.component, _motion(matrix)), "add an occurrence")
+        bodies[number] = Placed(bodies[placed["source"]], occurrence)
+
+
 def build(design, plan, failures=None, report=None):
     """Runs the plan and returns the body of each finished body number.
 
@@ -620,19 +663,24 @@ def build(design, plan, failures=None, report=None):
     is left out, so that one run shows what is wrong in every component. report is a constrain.Report to fill. A finished
     component with more or fewer bodies than planned is one of its problems: a feature such as a pattern may leave a body
     that no step uses, and the checks of the planned bodies cannot see it.
+
+    A plan from shorten.py also has steps that are left out, and components to place again when their body is done.
     """
     report = report or constrain.Report()
     if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
         raise BuildError("enable design history before building")
     components, bodies, stopped = {}, {}, set()
     owner = owners(plan)
+    places = plan.get("placed", {})
     for step, op in enumerate(plan["ops"]):
+        if op["kind"] == "none":
+            continue
         name = owner[op["inputs"][0] if op["kind"] == "remove" else op["output"]]
         if name in stopped:
             continue
         try:
             before = _volume(bodies, op["inputs"][0]) if "measured" in op and op["inputs"] else None
-            _step(design, components, bodies, name, op, report)
+            _step(design, components, bodies, name, op, report, places.get(name))
             if "measured" in op:
                 report.problems += compare_step(step, op, plan["ops"], bodies[op["output"]], before)
             for rim in plan.get("empty", []):
@@ -647,9 +695,22 @@ def build(design, plan, failures=None, report=None):
             futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
             failures.append("%s: %s" % (name, text))
             stopped.add(name)
+    for name, placed in places.items():
+        if name in stopped:
+            continue
+        try:
+            place(design, components[name], placed, bodies)
+        except Exception as exc:
+            text = "placing %s: %s" % (name, exc)
+            if failures is None:
+                raise BuildError(text) from exc
+            futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
+            failures.append(text)
+            stopped.add(name)
     report.finish()
-    for name, component in components.items():
-        held, planned = component.bRepBodies.count, sum(b["component"] == name for b in plan["bodies"])
+    for name, occurrence in components.items():
+        held = occurrence.component.bRepBodies.count
+        planned = 1 if name in places else sum(b["component"] == name for b in plan["bodies"])
         text = "%s holds %d bodies, planned %d" % (name, held, planned)
         futil.log(text, force_console=True)
         if held != planned and name not in stopped:
@@ -657,41 +718,45 @@ def build(design, plan, failures=None, report=None):
     return bodies
 
 
-def _step(design, components, bodies, name, op, report):
+def _step(design, occurrences, bodies, name, op, report, placed=None):
     """Carries out one step in the component of that name and files its body under the step's output number."""
-    if name not in components:
-        occurrence = require(design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create()),
-                             "create component")
-        occurrence.component.name = name
-        components[name] = occurrence.component
+    if name not in occurrences:
+        matrix = _motion(placed["places"][0][1]) if placed else adsk.core.Matrix3D.create()
+        occurrences[name] = require(design.rootComponent.occurrences.addNewComponent(matrix), "create component")
+        occurrences[name].component.name = name
+    component = occurrences[name].component
     if op["kind"] == "revolve":
-        body = revolve(components[name], op, report)
+        body = revolve(component, op, report)
     elif op["kind"] == "extrude":
-        body = extrude(components[name], op, report)
+        body = extrude(component, op, report)
     elif op["kind"] == "cutextrude":
-        body = extrude(components[name], op, report, bodies.pop(op["inputs"][0]))
+        body = extrude(component, op, report, bodies.pop(op["inputs"][0]))
+    elif op["kind"] == "joinextrude":
+        body = extrude(component, op, report, bodies.pop(op["inputs"][0]), join=True)
+    elif op["kind"] == "joinrevolve":
+        body = revolve(component, op, report, bodies.pop(op["inputs"][0]), join=True)
     elif op["kind"] == "cutrevolve":
-        body = revolve(components[name], op, report, bodies.pop(op["inputs"][0]))
+        body = revolve(component, op, report, bodies.pop(op["inputs"][0]))
     elif op["kind"] == "underhead":
-        body = underhead(components[name], bodies.pop(op["inputs"][0]), op)
+        body = underhead(component, bodies.pop(op["inputs"][0]), op)
     elif op["kind"] in ("cut", "union", "intersect"):
-        body = combine(components[name], op["kind"], *[bodies.pop(number) for number in op["inputs"]])
+        body = combine(component, op["kind"], *[bodies.pop(number) for number in op["inputs"]])
     elif op["kind"] == "loft":
-        body = loft(components[name], op, report)
+        body = loft(component, op, report)
     elif op["kind"] == "copy":
-        body = copy(components[name], bodies[op["inputs"][0]])
+        body = copy(component, bodies[op["inputs"][0]])
         if "matrix" in op:
-            body = move(components[name], body, op["matrix"])
+            body = move(component, body, op["matrix"])
     elif op["kind"] == "mirror":
-        body = mirror(components[name], bodies[op["inputs"][0]], op["frame"], report)
+        body = mirror(component, bodies[op["inputs"][0]], op["frame"], report)
     elif op["kind"] == "pattern":
-        body = pattern(components[name], bodies[op["inputs"][0]], op)
+        body = pattern(component, bodies[op["inputs"][0]], op)
     elif op["kind"] == "chamfer":
-        body = chamfer(components[name], bodies.pop(op["inputs"][0]), op)
+        body = chamfer(component, bodies.pop(op["inputs"][0]), op)
     elif op["kind"] == "transform":
-        body = move(components[name], bodies.pop(op["inputs"][0]), op["matrix"])
+        body = move(component, bodies.pop(op["inputs"][0]), op["matrix"])
     elif op["kind"] == "remove":
-        require(components[name].features.removeFeatures.add(bodies.pop(op["inputs"][0])), "remove")
+        require(component.features.removeFeatures.add(bodies.pop(op["inputs"][0])), "remove")
         return
     else:
         raise BuildError("no Fusion calls for %s" % op["kind"])
