@@ -6,7 +6,8 @@ import adsk.fusion
 
 from .. import config
 from ..lib import addinkit as futil
-from ..lib.gen import entry
+from ..lib.gen import entry, model
+from ..lib.gen.rt import shorten
 from . import build, constrain, dialog
 
 app = adsk.core.Application.get()
@@ -91,6 +92,9 @@ def run_build(inputs):
     if design is None:
         raise build.BuildError("Open a Fusion design first.")
     plan, expected = entry.plan(values)
+    if model.MEASURE:
+        # The same bodies in fewer features. The plan itself stays the recorded one.
+        plan = shorten.shorten(plan)
     failed, sketches = [], constrain.Report()
     bodies = build.build(design, plan, failed, sketches)
     wrong = list(sketches.problems)

@@ -304,7 +304,7 @@ class Sketch:
 
     @property
     def profiles(self):
-        """Every region: a loop of lines or a circle, with the circles inside a loop as its holes."""
+        """Every region: a loop of lines or a circle, with the loops and circles inside a loop as its holes."""
         circles = list(self.sketchCurves.sketchCircles)
         lines = [line for line in self.sketchCurves.sketchLines if not line.isConstruction]
         loops, rest = [], lines + list(self.sketchCurves.sketchArcs)
@@ -318,7 +318,9 @@ class Sketch:
                 loop.append(following)
                 rest.remove(following)
             loops.append(loop)
-        regions = [(loop, [c for c in circles if inside_loop(loop, c.centerSketchPoint)]) for loop in loops]
+        regions = [(loop, [[c] for c in circles if inside_loop(loop, c.centerSketchPoint)]
+                    + [other for other in loops if other is not loop and inside_loop(loop, other[0].startSketchPoint)])
+                   for loop in loops]
         regions += [([circle], []) for circle in circles]
 
         def made(curves, is_outer):
@@ -327,7 +329,7 @@ class Sketch:
 
         return Many(types.SimpleNamespace(
             sketch=self, outer=outer, holes=holes,
-            profileLoops=Many([made(outer, True)] + [made([h], False) for h in holes])) for outer, holes in regions)
+            profileLoops=Many([made(outer, True)] + [made(h, False) for h in holes])) for outer, holes in regions)
 
 
 def operation(chosen):
@@ -357,7 +359,7 @@ def operation(chosen):
             curves.append(["line", point(c.startSketchPoint), point(c.endSketchPoint), False])
         return len(curves) - 1
 
-    regions = [[[add(c) for c in p.outer], [[add(c)] for c in p.holes]] for p in profiles]
+    regions = [[[add(c) for c in p.outer], [[add(c) for c in h] for h in p.holes]] for p in profiles]
     origin = [profile.sketch.height * 10 * c for c in third]
     return {"frame": {"origin": origin, "u": list(u), "v": list(v)},
             "sketch": {"points": points, "curves": curves}, "regions": regions}
@@ -705,6 +707,8 @@ class Component:
         if definition.operation == "cut":
             target, = definition.participantBodies
             return self.made("cutrevolve", Body(gen("rt.checks").Cut(target.solid, turned)), target)
+        if definition.operation == "join":
+            return self.join("joinrevolve", turned)
         return self.made("revolve", Body(turned))
 
     def create_extrude(self, profile, kind):
@@ -731,7 +735,14 @@ class Component:
         if definition.operation == "cut":
             target, = definition.participantBodies
             return self.made("cutextrude", Body(gen("rt.checks").Cut(target.solid, prism)), target)
+        if definition.operation == "join":
+            return self.join("joinextrude", prism)
         return self.made("extrude", Body(prism))
+
+    def join(self, kind, tool):
+        """A join takes every body of the component that it meets."""
+        target, = self.bodies
+        return self.made(kind, Body(gen("rt.checks").Union([target.solid, tool])), target)
 
     def create_loft(self, kind):
         sections = Collection()
@@ -786,12 +797,29 @@ def design(log, plan=None):
     if plan:
         rims = [(r["normal"], r["offset"]) for r in plan["ops"] if r["kind"] == "chamfer"]
         rims += [(r["normal"], r["offset"]) for r in plan.get("empty", [])]
-    def new_component(transform):
-        log.append("component")
-        return types.SimpleNamespace(component=Component(log, rims))
+    class Occurrence:
+        """An occurrence as the component it stands in has it, or seen through others: matrices then runs outwards."""
 
-    return types.SimpleNamespace(designType=1, rootComponent=types.SimpleNamespace(
-        occurrences=types.SimpleNamespace(addNewComponent=new_component)))
+        def __init__(self, component, matrices, native=True):
+            self.component, self.matrices, self.native = component, matrices, native
+
+        def createForAssemblyContext(self, outer):
+            assert self.native, "only the component's own occurrence can be seen from elsewhere"
+            return Occurrence(self.component, self.matrices + outer.matrices, native=False)
+
+    class Occurrences(Many):
+        def addNewComponent(self, transform):
+            log.append("component")
+            component = Component(log, rims)
+            component.occurrences = Occurrences()
+            return self.addExistingComponent(component, transform)
+
+        def addExistingComponent(self, component, transform):
+            log.append("occurrence")
+            self.append(Occurrence(component, [transform.matrix or UNMOVED]))
+            return self[-1]
+
+    return types.SimpleNamespace(designType=1, rootComponent=types.SimpleNamespace(occurrences=Occurrences()))
 
 
 class Collection(list):
@@ -1263,6 +1291,57 @@ class SketchConstraintTest(unittest.TestCase):
         self.assertIn("off its plane", report.problems[0])
         self.assertIn("not fully constrained", report.problems[1])
 
+    def refusing(self, refuse):
+        """Draws the first sketch of the plan that lines points up, in a Fusion that refuses line-ups by the rule."""
+        for name in ("addVerticalPoints", "addHorizontalPoints"):
+            original = getattr(Rules, name)
+
+            def add(rules, a, b, original=original):
+                if refuse(a, b):
+                    raise RuntimeError("3 : VCS_SKETCH_OVER_CONSTRAINTS")
+                return original(rules, a, b)
+
+            setattr(Rules, name, add)
+            self.addCleanup(setattr, Rules, name, original)
+        points = [[0.0, 0.0], [1.0, 1.0], [3.0, 1.0], [3.0, 2.0], [1.0, 2.0]]
+        pairs = [[kind, 0, i, points[i][k]] for i in range(1, 5) for k, kind in enumerate("hv")]
+        op = {"at": "here", "frame": {"origin": [0.0, 0.0, 0.0], "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]},
+              "sketch": {"points": points, "constraints": pairs,
+                         "curves": [["line", i, i % 4 + 1, False] for i in range(1, 5)]}}
+        report = self.constrain.Report()
+        return self.build.draw(Component([]), op, report)[0], report
+
+    def test_a_line_up_refused_once_is_made_later(self):
+        asked = []
+
+        def first_time(a, b):
+            asked.append(b)
+            return asked.count(b) == 1
+
+        drawing, report = self.refusing(first_time)
+        self.assertEqual((freedom(drawing), report.problems), ((0, 0), []))
+
+    def test_a_point_that_cannot_be_lined_up_gets_a_distance_from_another(self):
+        drawing, report = self.refusing(lambda a, b: True)
+        self.assertEqual((freedom(drawing), report.problems), ((0, 0), []))
+        self.assertEqual(drawing.sketchDimensions.repeated, [])
+
+    def test_a_point_that_fusion_will_not_hold_at_all_is_reported(self):
+        original, asked = Sizes.addDistanceDimension, []
+
+        def from_the_origin_only(sizes, a, *rest):
+            if a is not sizes.drawing.originPoint:
+                asked.append(a)
+                raise RuntimeError("3 : over constrained")
+            return original(sizes, a, *rest)
+
+        Sizes.addDistanceDimension = from_the_origin_only
+        self.addCleanup(setattr, Sizes, "addDistanceDimension", original)
+        _, report = self.refusing(lambda a, b: True)
+        self.assertTrue(asked)
+        self.assertIn("refused lining up two points", report.problems[0])
+        self.assertIn("not fully constrained", report.problems[-1])
+
     def test_an_unknown_constraint_is_reported(self):
         _, report = self.sketch_with(lambda rows: rows + [["no such rule", 0]])
         self.assertIn("no Fusion call", report.problems[0])
@@ -1399,11 +1478,11 @@ class FailureMessageTest(unittest.TestCase):
         self.assertEqual(self.command.ui.shown, [])
         made, step = [], self.command.build._step
 
-        def one_more(where, components, bodies, owner, op, report):
-            step(where, components, bodies, owner, op, report)
+        def one_more(tree, bodies, owner, op, report):
+            step(tree, bodies, owner, op, report)
             if owner == name and not made:
                 made.append(Body(bodies[op["output"]].solid))
-                components[owner].bodies.append(made[0])
+                tree.parts[owner].component.bodies.append(made[0])
 
         self.command.app.activeProduct = design(self.log, plan)
         with unittest.mock.patch.object(self.command.build, "_step", one_more):

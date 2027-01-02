@@ -258,6 +258,8 @@ blade_deep = 4.95
 press_gap = 0.05
 blade_grow = 0.0
 blade_slot = 5.05
+on_side = 1
+on_front = 2
 
 
 class Part:
@@ -293,16 +295,19 @@ class Placement:
         return hash((self.name, self.source, self.container, self.at, ))
 
 
-class maker:
-    def __init__(self, name=None, make=None):
-        self.name = name if name is not None else ""
-        self.make = make
+class armSide:
+    def __init__(self, y=None, side=None):
+        self.y = y if y is not None else 0.0
+        self.side = side if side is not None else 0.0
 
     def copy(self):
-        return maker(self.name, self.make)
+        return armSide(self.y, self.side)
 
     def __eq__(self, other):
-        return self.name == other.name and self.make == other.make
+        return self.y == other.y and self.side == other.side
+
+    def __hash__(self):
+        return hash((self.y, self.side, ))
 
 
 class AddinParams:
@@ -328,20 +333,17 @@ class AddinParams:
 
 
 class trackEnds:
-    def __init__(self, name=None, y=None, from_=None, to=None):
+    def __init__(self, name=None, from_=None, to=None, lanes=None):
         self.name = name if name is not None else ""
-        self.y = y if y is not None else 0.0
         self.from_ = from_ if from_ is not None else 0.0
         self.to = to if to is not None else 0.0
+        self.lanes = lanes if lanes is not None else []
 
     def copy(self):
-        return trackEnds(self.name, self.y, self.from_, self.to)
+        return trackEnds(self.name, self.from_, self.to, self.lanes)
 
     def __eq__(self, other):
-        return self.name == other.name and self.y == other.y and self.from_ == other.from_ and self.to == other.to
-
-    def __hash__(self):
-        return hash((self.name, self.y, self.from_, self.to, ))
+        return self.name == other.name and self.from_ == other.from_ and self.to == other.to and self.lanes == other.lanes
 
 
 class Latch:
@@ -494,6 +496,22 @@ class Tree:
         return out.copy()
 
 
+class vertex:
+    def __init__(self, x=None, y=None, r=None):
+        self.x = x if x is not None else 0.0
+        self.y = y if y is not None else 0.0
+        self.r = r if r is not None else 0.0
+
+    def copy(self):
+        return vertex(self.x, self.y, self.r)
+
+    def __eq__(self, other):
+        return self.x == other.x and self.y == other.y and self.r == other.r
+
+    def __hash__(self):
+        return hash((self.x, self.y, self.r, ))
+
+
 class step:
     def __init__(self, r=None, z=None, arc=None, cr=None, cz=None, cw=None):
         self.r = r if r is not None else 0.0
@@ -513,20 +531,170 @@ class step:
         return hash((self.r, self.z, self.arc, self.cr, self.cz, self.cw, ))
 
 
-class vertex:
-    def __init__(self, x=None, y=None, r=None):
-        self.x = x if x is not None else 0.0
-        self.y = y if y is not None else 0.0
-        self.r = r if r is not None else 0.0
+class drawing:
+    def __init__(self, sketch_=None, profiles=None):
+        self.sketch_ = sketch_
+        self.profiles = profiles if profiles is not None else []
 
     def copy(self):
-        return vertex(self.x, self.y, self.r)
+        return drawing(self.sketch_, self.profiles)
 
     def __eq__(self, other):
-        return self.x == other.x and self.y == other.y and self.r == other.r
+        return self.sketch_ == other.sketch_ and self.profiles == other.profiles
 
-    def __hash__(self):
-        return hash((self.x, self.y, self.r, ))
+
+class shape:
+    def __init__(self, name=None, on=None, from_=None, to=None, outlines=None, holes=None):
+        self.name = name if name is not None else ""
+        self.on = on if on is not None else 0
+        self.from_ = from_ if from_ is not None else 0.0
+        self.to = to if to is not None else 0.0
+        self.outlines = outlines if outlines is not None else []
+        self.holes = holes if holes is not None else []
+
+    def copy(self):
+        return shape(self.name, self.on, self.from_, self.to, self.outlines, self.holes)
+
+    def __eq__(self, other):
+        return self.name == other.name and self.on == other.on and self.from_ == other.from_ and self.to == other.to and self.outlines == other.outlines and self.holes == other.holes
+
+    def draw(p, ctx):
+        # models/nandgate/sketch.go:181
+        p = p.copy()
+        u, v = r3.Vec(x=1.0), r3.Vec(y=1.0)
+        tag = p.on
+        if (tag == on_side):
+            u, v = r3.Vec(y=1.0), r3.Vec(z=1.0)
+        elif (tag == on_front):
+            v = r3.Vec(z=1.0)
+        d, err = draw(ctx, r3.Vec(), u, v, p.outlines, p.holes)
+        if (err is not None):
+            return None, gofmt.errorf("%s: %w", p.name, err)
+        return d, None
+
+    def start(p):
+        # models/nandgate/sketch.go:197
+        p = p.copy()
+        if (p.on == on_front):
+            return (-p.to)
+        return p.from_
+
+    def depth(p):
+        # models/nandgate/sketch.go:204
+        p = p.copy()
+        return decad.Distance(d=units.millimeters((p.to - p.from_)), dir=decad.ALONG)
+
+    def bodies(p, ctx, doc):
+        # models/nandgate/sketch.go:209
+        p = p.copy()
+        d, err = p.draw(ctx)
+        if (err is not None):
+            return None, err
+        out = []
+        for profile in d.profiles:
+            cmd = decad.extrude(doc, d.sketch_, profile, p.depth())
+            if (p.start() != 0.0):
+                cmd = cmd.start_offset(units.millimeters(p.start()))
+            body_2, err_2 = cmd.do(ctx, at="models/nandgate/sketch.go:220")
+            if (err_2 is not None):
+                return None, gofmt.errorf("%s: %w", p.name, err_2)
+            out = (out + [body_2])
+        return out, None
+
+    def body(p, ctx, doc):
+        # models/nandgate/sketch.go:230
+        p = p.copy()
+        bodies, err = p.bodies(ctx, doc)
+        if (err is not None):
+            return None, err
+        return bodies[0], None
+
+    def join(p, ctx, doc, body_2):
+        # models/nandgate/sketch.go:253
+        p = p.copy()
+        added, err = p.bodies(ctx, doc)
+        if (err is not None):
+            return None, err
+        body_2, err = decad.union(*rt.concat([body_2], added)).do(ctx, at="models/nandgate/sketch.go:258")
+        if (err is not None):
+            return None, gofmt.errorf("join %s: %w", p.name, err)
+        return body_2, None
+
+    def cut(p, ctx, _, body_2):
+        # models/nandgate/sketch.go:265
+        p = p.copy()
+        d, err = p.draw(ctx)
+        if (err is not None):
+            return None, err
+        cmd = decad.cut_extrude(body_2, d.sketch_, d.profiles, p.depth())
+        if (p.start() != 0.0):
+            cmd = cmd.start_offset(units.millimeters(p.start()))
+        body_2, err = cmd.do(ctx, at="models/nandgate/sketch.go:274")
+        if (err is not None):
+            return None, gofmt.errorf("cut %s: %w", p.name, err)
+        return body_2, None
+
+
+class turned:
+    def __init__(self, name=None, x=None, y=None, outline=None):
+        self.name = name if name is not None else ""
+        self.x = x if x is not None else 0.0
+        self.y = y if y is not None else 0.0
+        self.outline = outline if outline is not None else []
+
+    def copy(self):
+        return turned(self.name, self.x, self.y, self.outline)
+
+    def __eq__(self, other):
+        return self.name == other.name and self.x == other.x and self.y == other.y and self.outline == other.outline
+
+    def draw(p, ctx):
+        # models/nandgate/sketch.go:288
+        p = p.copy()
+        origin, u, along = r3.Vec(y=p.y), r3.Vec(x=1.0), p.x
+        if ((p.x == 0.0) and (p.y != 0.0)):
+            origin, u, along = r3.Vec(), r3.Vec(y=1.0), p.y
+        outline = rt.copy_array(rt.clone(p.outline))
+        for i in range(len(outline)):
+            outline[i].r = (outline[i].r + along)
+            outline[i].cr = (outline[i].cr + along)
+        d, err = draw(ctx, origin, u, r3.Vec(z=1.0), [outline], [])
+        if (err is not None):
+            return None, None, gofmt.errorf("%s: %w", p.name, err)
+        return d, decad.SketchLine(start=decad.Point2(u=along), end=decad.Point2(u=along, v=1.0)), None
+
+    def body(p, ctx, doc):
+        # models/nandgate/sketch.go:305
+        p = p.copy()
+        d, axis, err = p.draw(ctx)
+        if (err is not None):
+            return None, err
+        body_2, err = decad.revolve(doc, d.sketch_, d.profiles[0], axis, decad.FullRevolution()).do(ctx, at="models/nandgate/sketch.go:310")
+        if (err is not None):
+            return None, gofmt.errorf("%s: %w", p.name, err)
+        return body_2, None
+
+    def join(p, ctx, doc, body_2):
+        # models/nandgate/sketch.go:317
+        p = p.copy()
+        added, err = p.body(ctx, doc)
+        if (err is not None):
+            return None, err
+        body_2, err = decad.union(body_2, added).do(ctx, at="models/nandgate/sketch.go:322")
+        if (err is not None):
+            return None, gofmt.errorf("join %s: %w", p.name, err)
+        return body_2, None
+
+    def cut(p, ctx, _, body_2):
+        # models/nandgate/sketch.go:328
+        p = p.copy()
+        d, axis, err = p.draw(ctx)
+        if (err is not None):
+            return None, err
+        body_2, err = decad.cut_revolve(body_2, d.sketch_, d.profiles, axis, decad.FullRevolution()).do(ctx, at="models/nandgate/sketch.go:333")
+        if (err is not None):
+            return None, gofmt.errorf("cut %s: %w", p.name, err)
+        return body_2, None
 
 
 def assemble_latched(ctx, doc, pose):
@@ -663,106 +831,74 @@ def module(g, n, at, out):
     return parts
 
 
-def union(ctx, body_2, tool):
-    # models/nandgate/base.go:83
-    return decad.union(body_2, tool).do(ctx, at="models/nandgate/base.go:84")
-
-
-def cut(ctx, body_2, tool):
-    # models/nandgate/base.go:87
-    return decad.cut(body_2, tool).do(ctx, at="models/nandgate/base.go:88")
-
-
-def apply(ctx, doc, body_2, op, makers):
-    # models/nandgate/base.go:92
-    for m in makers:
-        m = m.copy()
-        tool, err = m.make(ctx, doc)
-        if (err is not None):
-            return None, gofmt.errorf("%s: %w", m.name, err)
-        body_2, err = op(ctx, body_2, tool)
-        if (err is not None):
-            return None, gofmt.errorf("%s: %w", m.name, err)
-    return body_2, None
-
-
 def base(ctx, doc):
-    # models/nandgate/base.go:114
+    # models/nandgate/base.go:82
     def local_func(y):
         return [vertex(x=plate_x0, y=(y + join_neck), r=round), vertex(x=-14.0, y=(y + join_neck), r=round), vertex(x=-14.0, y=(y + join_wide), r=round), vertex(x=-18.0, y=(y + join_wide), r=1.0), vertex(x=-18.0, y=(y - join_wide), r=1.0), vertex(x=-14.0, y=(y - join_wide), r=round), vertex(x=-14.0, y=(y - join_neck), r=round), vertex(x=plate_x0, y=(y - join_neck), r=round)]
     tongue = local_func
-    body_2, err = prism(ctx, doc, -4.0, 0.0, rt.copy_array(rt.concat([vertex(x=plate_x0, y=-25.9, r=0.0), vertex(x=plate_x2, y=-25.9, r=0.0), vertex(x=plate_x2, y=-5.2, r=0.0), vertex(x=clip_root, y=-5.2, r=0.59), vertex(x=clip_root, y=-4.0, r=0.59), vertex(x=clip_end, y=-4.0, r=0.0), vertex(x=clip_end, y=-2.0, r=0.0), vertex(x=clip_root, y=-2.0, r=1.0), vertex(x=clip_root, y=clip_in, r=1.0), vertex(x=clip_end, y=clip_in, r=0.0), vertex(x=clip_end, y=clip_out, r=0.0), vertex(x=clip_root, y=clip_out, r=0.59), vertex(x=clip_root, y=5.2, r=0.59), vertex(x=plate_x2, y=5.2, r=0.0), vertex(x=plate_x2, y=half_w, r=0.0), vertex(x=plate_x0, y=half_w, r=0.0)], tongue(lane_a), tongue(-13.05))))
-    if (err is not None):
-        return None, gofmt.errorf("plate: %w", err)
-    cuts = ([clip_lowered(-4.0, clip_out), clip_pockets()] + list(side_bevels(plate_x0, 63.55, 0.0, half_w)))
-    cuts = (cuts + list(foot_tracks()))
-    cuts = (cuts + [join_socket(lane_a), join_socket(-13.05)])
-    body_2, err = apply(ctx, doc, body_2, cut, cuts)
+    body_2, err = shape(name="plate", from_=-4.0, outlines=all_rounded(rt.copy_array(rt.concat([vertex(x=plate_x0, y=-25.9, r=0.0), vertex(x=plate_x2, y=-25.9, r=0.0), vertex(x=plate_x2, y=-5.2, r=0.0), vertex(x=clip_root, y=-5.2, r=0.6), vertex(x=clip_root, y=-4.0, r=0.6), vertex(x=clip_end, y=-4.0, r=0.0), vertex(x=clip_end, y=-2.0, r=0.0), vertex(x=clip_root, y=-2.0, r=1.0), vertex(x=clip_root, y=clip_in, r=1.0), vertex(x=clip_end, y=clip_in, r=0.0), vertex(x=clip_end, y=clip_out, r=0.0), vertex(x=clip_root, y=clip_out, r=0.6), vertex(x=clip_root, y=5.2, r=0.6), vertex(x=plate_x2, y=5.2, r=0.0), vertex(x=plate_x2, y=half_w, r=0.0), vertex(x=plate_x0, y=half_w, r=0.0)], tongue(lane_a), tongue(-13.05))))).body(ctx, doc)
     if (err is not None):
         return None, err
-    body_2, err = apply(ctx, doc, body_2, union, ([clip_ridge_at(clip_out, 1.0), clip_ridge_at(-4.0, -1.0)] + list(raised())))
-    if (err is not None):
-        return None, err
-    return apply(ctx, doc, body_2, cut, [band_slot(band_x, band_y, wall_top), band_slot(band_x, -22.85, wall_top)])
+    features = [clips_lowered(box(plate_x2, -5.0, 69.8, 5.0)).cut, clip_pockets().cut, side_bevels(plate_x0, 63.55, 0.0, half_w).cut]
+    for t in foot_track_ends():
+        t = t.copy()
+        features = (features + [foot_track(t.from_, t.to, *t.lanes).cut])
+    features = (features + [join_sockets(lane_a, -13.05).cut, clip_ridges(armSide(y=clip_out, side=1.0), armSide(y=-4.0, side=-1.0)).join])
+    features = (features + list(raised()))
+    features = (features + [pivot().join])
+    features = (features + list(key_slots(pivot_x, pivot_r, lever_hi)))
+    features = (features + [band_slots(wall_top, vertex(x=band_x, y=band_y), vertex(x=band_x, y=-22.85)).cut])
+    return apply(ctx, doc, body_2, *features)
 
 
-def join_socket(y):
-    # models/nandgate/base.go:146
-    def local_func(ctx, doc):
-        return prism(ctx, doc, -5.0, 1.0, [vertex(x=54.55, y=(y - 4.45), r=round), vertex(x=59.05, y=(y - 4.45), r=round), vertex(x=59.05, y=((y - 2.85) - 0.4), r=0.0), vertex(x=59.45, y=(y - 2.85), r=0.0), vertex(x=62.15, y=(y - 2.85), r=0.0), vertex(x=63.55, y=(((y - 2.85) - 0.4) - 1.0), r=0.0), vertex(x=63.55, y=(((y + 2.85) + 0.4) + 1.0), r=0.0), vertex(x=62.15, y=(y + 2.85), r=0.0), vertex(x=59.45, y=(y + 2.85), r=0.0), vertex(x=59.05, y=((y + 2.85) + 0.4), r=0.0), vertex(x=59.05, y=(y + 4.45), r=round), vertex(x=54.55, y=(y + 4.45), r=round)])
-    return maker(name="join socket", make=local_func)
+def join_sockets(*lanes):
+    # models/nandgate/base.go:114
+    lanes = list(lanes)
+    outlines = []
+    for y in lanes:
+        outlines = (outlines + [rounded([vertex(x=54.55, y=(y - 4.45), r=round), vertex(x=59.05, y=(y - 4.45), r=round), vertex(x=59.05, y=((y - 2.85) - 0.4), r=0.0), vertex(x=59.45, y=(y - 2.85), r=0.0), vertex(x=62.15, y=(y - 2.85), r=0.0), vertex(x=63.55, y=(((y - 2.85) - 0.4) - 1.0), r=0.0), vertex(x=63.55, y=(((y + 2.85) + 0.4) + 1.0), r=0.0), vertex(x=62.15, y=(y + 2.85), r=0.0), vertex(x=59.45, y=(y + 2.85), r=0.0), vertex(x=59.05, y=((y + 2.85) + 0.4), r=0.0), vertex(x=59.05, y=(y + 4.45), r=round), vertex(x=54.55, y=(y + 4.45), r=round)])])
+    return shape(name="join sockets", from_=-5.0, to=1.0, outlines=outlines)
 
 
-def clip_slit(y0, y1):
-    # models/nandgate/base.go:163
-    def local_func(ctx, doc):
-        r = gomath.minimum((rt.fdiv(((y1 - y0)), 2.0) - 0.01), 1.0)
-        return prism(ctx, doc, -5.0, 1.0, [vertex(x=clip_root, y=y0, r=r), vertex(x=68.8, y=y0, r=0.0), vertex(x=68.8, y=y1, r=0.0), vertex(x=clip_root, y=y1, r=r)])
-    return maker(name="clip slit", make=local_func)
+def clips_lowered(*boxes):
+    # models/nandgate/base.go:133
+    boxes = list(boxes)
+    return shape(name="clip tops", from_=clip_top, to=2.0, outlines=all_rounded(*boxes))
 
 
-def clip_back_slit(y, side):
-    # models/nandgate/base.go:171
-    return clip_slit(gomath.minimum(y, (y + (side * clip_back))), gomath.maximum(y, (y + (side * clip_back))))
-
-
-def clip_lowered(y0, y1):
-    # models/nandgate/base.go:176
-    def local_func(ctx, doc):
-        return prism(ctx, doc, clip_top, 2.0, box(plate_x2, (y0 - 1.0), 69.8, (y1 + 1.0)))
-    return maker(name="clip top", make=local_func)
-
-
-def clip_ridge_at(y, side):
-    # models/nandgate/base.go:183
-    def local_func(ctx, doc):
-        tool, err = side_prism(ctx, doc, facing(side, [vertex(x=-0.5, y=-3.85, r=0.0), vertex(x=0.75, y=clip_ridge, r=0.0), vertex(x=-0.5, y=-1.35, r=0.0)]), 3.0)
-        if (err is not None):
-            return None, err
-        return quarter_turn(ctx, tool, 65.55, y)
-    return maker(name="clip ridge", make=local_func)
+def clip_ridges(*arms):
+    # models/nandgate/base.go:141
+    arms = list(arms)
+    outlines = []
+    for a in arms:
+        a = a.copy()
+        outlines = (outlines + [rounded(across(a.y, facing(a.side, [vertex(x=-0.5, y=-3.85, r=0.0), vertex(x=0.75, y=clip_ridge, r=0.0), vertex(x=-0.5, y=-1.35, r=0.0)])))])
+    return shape(name="clip ridges", on=on_side, from_=64.05, to=67.05, outlines=outlines)
 
 
 def pocket_side(y):
-    # models/nandgate/base.go:201
+    # models/nandgate/base.go:157
     return [vertex(x=(y + join_gap), y=-5.0, r=0.0), vertex(x=(y + join_gap), y=-3.382842712474619, r=0.0), vertex(x=((y + join_gap) + pocket_reach), y=clip_ridge, r=0.0), vertex(x=(y + join_gap), y=-1.817157287525381, r=0.0), vertex(x=(y + join_gap), y=pocket_top, r=0.0)]
 
 
 def clip_pockets():
-    # models/nandgate/base.go:209
-    def local_func(ctx, doc):
-        middle = pocket_side(clip_out)
-        side = facing(-1.0, pocket_side(-22.1))
-        half = rt.copy_array(rt.concat([vertex(x=24.75, y=-6.0, r=0.0), vertex(x=24.75, y=pocket_top, r=0.0)], side, middle, [vertex(x=1.1, y=pocket_top, r=0.0), vertex(x=1.1, y=-5.0, r=0.0)]))
-        tool, err = side_prism(ctx, doc, rt.copy_array(rt.concat(half, facing(-1.0, half))), 6.5)
-        if (err is not None):
-            return None, err
-        return quarter_turn(ctx, tool, -7.75, 0.0)
-    return maker(name="clip pockets", make=local_func)
+    # models/nandgate/base.go:165
+    middle = pocket_side(clip_out)
+    side = facing(-1.0, pocket_side(-22.1))
+    half = rt.copy_array(rt.concat([vertex(x=24.75, y=-6.0, r=0.0), vertex(x=24.75, y=pocket_top, r=0.0)], side, middle, [vertex(x=1.1, y=pocket_top, r=0.0), vertex(x=1.1, y=-5.0, r=0.0)]))
+    return shape(name="clip pockets", on=on_side, from_=-11.0, to=-4.5, outlines=all_rounded(rt.copy_array(rt.concat(half, facing(-1.0, half)))))
+
+
+def across(y, o):
+    # models/nandgate/base.go:176
+    o = rt.copy_array(rt.clone(o))
+    for i in range(len(o)):
+        o[i].x = (o[i].x + y)
+    return o
 
 
 def facing(side, o):
-    # models/nandgate/base.go:226
+    # models/nandgate/base.go:185
     if (side > 0.0):
         return o
     o = rt.copy_array(rt.clone(o))
@@ -773,36 +909,17 @@ def facing(side, o):
 
 
 def raised():
-    # models/nandgate/base.go:260
-    def local_func(name, top, o):
-        def local_func_2(ctx, doc):
-            body_2, err = prism(ctx, doc, -1.0, top, o)
-            if (err is not None):
-                return None, err
-            return decad.chamfer_large_outer(ctx, body_2, top)
-        return maker(name=name, make=local_func_2)
-    wall = local_func
-    out = [wall("rail", rail_top, [vertex(x=rail_x0, y=-1.5, r=round), vertex(x=rail_x1, y=-1.5, r=round), vertex(x=rail_x1, y=rail_half, r=round), vertex(x=rail_x0, y=rail_half, r=round)]), wall("back wall", wall_top, [vertex(x=45.0, y=-7.7, r=1.0), vertex(x=62.25, y=-7.7, r=round), vertex(x=62.25, y=-5.4, r=round), vertex(x=47.5, y=-5.4, r=1.0), vertex(x=47.5, y=5.4, r=1.0), vertex(x=62.25, y=5.4, r=round), vertex(x=62.25, y=7.7, r=round), vertex(x=45.0, y=7.7, r=1.0)]), maker(name="pivot", make=pivot)]
+    # models/nandgate/base.go:219
+    walls = [[vertex(x=45.0, y=-7.7, r=1.0), vertex(x=62.25, y=-7.7, r=round), vertex(x=62.25, y=-5.4, r=round), vertex(x=47.5, y=-5.4, r=1.0), vertex(x=47.5, y=5.4, r=1.0), vertex(x=62.25, y=5.4, r=round), vertex(x=62.25, y=7.7, r=round), vertex(x=45.0, y=7.7, r=1.0)]]
+    curbs = []
     for side in [1.0, -1.0]:
-        out = (out + [wall("inner front wall", wall_top, flip_y(side, [vertex(x=plate_x0, y=channel, r=0.0), vertex(x=front_end, y=channel, r=round), vertex(x=front_end, y=10.1, r=round), vertex(x=in_stop_x, y=10.1, r=round), vertex(x=in_stop_x, y=6.2, r=round), vertex(x=in_back_x, y=6.2, r=round), vertex(x=in_back_x, y=7.7, r=round), vertex(x=plate_x0, y=7.7, r=0.0)])), wall("front guide", wall_top, flip_y(side, [vertex(x=in_stop_x, y=16.0, r=round), vertex(x=24.3, y=16.0, r=round), vertex(x=24.3, y=18.0, r=round), vertex(x=in_stop_x, y=18.0, r=round)])), maker(name="outer walls", make=outer_walls(side))])
-    return out
-
-
-def outer_walls(side):
-    # models/nandgate/base.go:295
-    def local_func(ctx, doc):
-        body_2, err = prism(ctx, doc, -1.0, wall_top, flip_y(side, [vertex(x=plate_x0, y=18.4, r=0.0), vertex(x=in_back_x, y=18.4, r=round), vertex(x=in_back_x, y=19.9, r=round), vertex(x=14.0, y=19.9, r=round), vertex(x=14.0, y=curb_in, r=0.6), vertex(x=carriage_stop, y=curb_in, r=0.6), vertex(x=carriage_stop, y=18.4, r=round), vertex(x=62.05, y=18.4, r=0.0), vertex(x=62.05, y=25.8, r=0.0), vertex(x=plate_x0, y=25.8, r=0.0)]))
-        if (err is not None):
-            return None, err
-        low, err = prism(ctx, doc, curb_top, 6.7, flip_y(side, box(13.6, 17.4, 48.26538461538462, 26.8)))
-        if (err is not None):
-            return None, err
-        return cut(ctx, body_2, low)
-    return local_func
+        walls = (walls + [flip_y(side, [vertex(x=plate_x0, y=channel, r=0.0), vertex(x=front_end, y=channel, r=round), vertex(x=front_end, y=10.1, r=round), vertex(x=in_stop_x, y=10.1, r=round), vertex(x=in_stop_x, y=6.2, r=round), vertex(x=in_back_x, y=6.2, r=round), vertex(x=in_back_x, y=7.7, r=round), vertex(x=plate_x0, y=7.7, r=0.0)]), flip_y(side, [vertex(x=in_stop_x, y=16.0, r=round), vertex(x=24.3, y=16.0, r=round), vertex(x=24.3, y=18.0, r=round), vertex(x=in_stop_x, y=18.0, r=round)]), flip_y(side, [vertex(x=plate_x0, y=18.4, r=0.0), vertex(x=in_back_x, y=18.4, r=round), vertex(x=in_back_x, y=19.9, r=round), vertex(x=14.0, y=19.9, r=round), vertex(x=14.0, y=curb_in, r=0.6), vertex(x=carriage_stop, y=curb_in, r=0.6), vertex(x=carriage_stop, y=18.4, r=round), vertex(x=62.05, y=18.4, r=0.0), vertex(x=62.05, y=25.8, r=0.0), vertex(x=plate_x0, y=25.8, r=0.0)])])
+        curbs = (curbs + [flip_y(side, box(13.6, 18.2, 48.26538461538462, 26.8))])
+    return [shape(name="rail", from_=-1.0, to=rail_top, outlines=all_rounded([vertex(x=rail_x0, y=-1.5, r=round), vertex(x=rail_x1, y=-1.5, r=round), vertex(x=rail_x1, y=rail_half, r=round), vertex(x=rail_x0, y=rail_half, r=round)])).join, shape(name="walls", from_=-1.0, to=wall_top, outlines=all_rounded(*walls)).join, shape(name="curbs", from_=curb_top, to=6.7, outlines=all_rounded(*curbs)).cut]
 
 
 def flip_y(side, o):
-    # models/nandgate/base.go:321
+    # models/nandgate/base.go:259
     if (side > 0.0):
         return o
     o = rt.copy_array(rt.clone(o))
@@ -820,7 +937,7 @@ def output_carriage(ctx, doc):
     body_2, err = decad.chamfer_large_outer(ctx, body_2, 0.0, slider_h)
     if (err is not None):
         return None, err
-    return foot_hole(ctx, doc, body_2, carriage_foot_x, True)
+    return foot_hole(carriage_foot_x, True).cut(ctx, doc, body_2)
 
 
 def build_addin(ctx, doc, p):
@@ -837,70 +954,34 @@ def build_addin(ctx, doc, p):
 
 
 def foot_pin(ctx, doc):
-    # models/nandgate/footpin.go:51
-    body_2, err = side_prism(ctx, doc, [vertex(x=-2.6, y=foot_head_z0, r=0.0), vertex(x=foot_head, y=foot_head_z0, r=0.0), vertex(x=foot_head, y=-3.015685424949238, r=0.0), vertex(x=foot_stem, y=shoulder_z, r=0.0), vertex(x=foot_stem, y=foot_catch, r=foot_root), vertex(x=foot_barb, y=foot_catch, r=0.0), vertex(x=foot_barb, y=4.5, r=0.0), vertex(x=foot_stem, y=foot_tip, r=0.0), vertex(x=foot_web, y=foot_tip, r=0.0), vertex(x=foot_web, y=-2.665685424949238, r=foot_root), vertex(x=-0.55, y=-2.665685424949238, r=foot_root), vertex(x=-0.55, y=foot_tip, r=0.0), vertex(x=-1.75, y=foot_tip, r=0.0), vertex(x=-2.45, y=4.5, r=0.0), vertex(x=-2.45, y=foot_catch, r=0.0), vertex(x=-1.75, y=foot_catch, r=foot_root), vertex(x=-1.75, y=shoulder_z, r=0.0), vertex(x=-2.6, y=-3.015685424949238, r=0.0)], foot_t)
-    if (err is not None):
-        return None, err
-    return quarter_turn(ctx, body_2, 0.0, 0.0)
+    # models/nandgate/footpin.go:48
+    return shape(name="foot pin", on=on_side, from_=-1.0, to=1.0, outlines=all_rounded([vertex(x=-2.6, y=foot_head_z0, r=0.0), vertex(x=foot_head, y=foot_head_z0, r=0.0), vertex(x=foot_head, y=-3.015685424949238, r=0.0), vertex(x=foot_stem, y=shoulder_z, r=0.0), vertex(x=foot_stem, y=foot_catch, r=foot_root), vertex(x=foot_barb, y=foot_catch, r=0.0), vertex(x=foot_barb, y=4.5, r=0.0), vertex(x=foot_stem, y=foot_tip, r=0.0), vertex(x=foot_web, y=foot_tip, r=0.0), vertex(x=foot_web, y=-2.665685424949238, r=foot_root), vertex(x=-0.55, y=-2.665685424949238, r=foot_root), vertex(x=-0.55, y=foot_tip, r=0.0), vertex(x=-1.75, y=foot_tip, r=0.0), vertex(x=-2.45, y=4.5, r=0.0), vertex(x=-2.45, y=foot_catch, r=0.0), vertex(x=-1.75, y=foot_catch, r=foot_root), vertex(x=-1.75, y=shoulder_z, r=0.0), vertex(x=-2.6, y=-3.015685424949238, r=0.0)])).body(ctx, doc)
 
 
-def quarter_turn(ctx, body_2, x, y):
-    # models/nandgate/footpin.go:68
-    turn, err = r3.rotation(r3.Vec(z=1.0), units.degrees(90.0))
-    if (err is not None):
-        return None, err
-    move, err = r3.translation(r3.Vec(x=x, y=y))
-    if (err is not None):
-        return None, err
-    turn, err = turn.then(move)
-    if (err is not None):
-        return None, err
-    return decad.transform(body_2, turn).do(ctx, at="models/nandgate/footpin.go:80")
-
-
-def foot_hole(ctx, doc, body_2, x, both):
-    # models/nandgate/footpin.go:85
+def foot_hole(x, both):
+    # models/nandgate/footpin.go:62
     o = [vertex(x=2.0, y=-1.0, r=0.0), vertex(x=2.0, y=foot_floor, r=0.0), vertex(x=2.7, y=foot_floor, r=0.0), vertex(x=2.7, y=6.0, r=0.0), vertex(x=-2.7, y=6.0, r=0.0), vertex(x=-2.7, y=foot_floor, r=0.0), vertex(x=-2.0, y=foot_floor, r=0.0), vertex(x=-2.0, y=-1.0, r=0.0)]
     if both:
         o = [vertex(x=2.7, y=-1.0, r=0.0), vertex(x=2.7, y=1.4, r=0.0), vertex(x=2.0, y=1.4, r=0.0), vertex(x=2.0, y=foot_floor, r=0.0), vertex(x=2.7, y=foot_floor, r=0.0), vertex(x=2.7, y=6.0, r=0.0), vertex(x=-2.7, y=6.0, r=0.0), vertex(x=-2.7, y=foot_floor, r=0.0), vertex(x=-2.0, y=foot_floor, r=0.0), vertex(x=-2.0, y=1.4, r=0.0), vertex(x=-2.7, y=1.4, r=0.0), vertex(x=-2.7, y=-1.0, r=0.0)]
-    tool, err = side_prism(ctx, doc, o, 2.5)
-    if (err is not None):
-        return None, gofmt.errorf("foot pin tool: %w", err)
-    tool, err = quarter_turn(ctx, tool, x, 0.0)
-    if (err is not None):
-        return None, gofmt.errorf("foot pin tool: %w", err)
-    body_2, err = cut(ctx, body_2, tool)
-    if (err is not None):
-        return None, gofmt.errorf("foot pin hole: %w", err)
-    return body_2, None
+    return shape(name="foot pin hole", on=on_side, from_=(x - foot_slot_x), to=(x + foot_slot_x), outlines=all_rounded(o))
 
 
 def foot_track_ends():
-    # models/nandgate/footpin.go:114
-    return [trackEnds(name="input A track", y=lane_a, from_=-3.7, to=9.4), trackEnds(name="input B track", y=-13.05, from_=-3.7, to=9.4), trackEnds(name="carrier track", y=0.0, from_=2.05, to=12.7), trackEnds(name="carriage track on A", y=lane_a, from_=33.2, to=46.3), trackEnds(name="carriage track on B", y=-13.05, from_=33.2, to=46.3)]
+    # models/nandgate/footpin.go:82
+    return [trackEnds(name="input track", from_=-3.7, to=9.4, lanes=[lane_a, -13.05]), trackEnds(name="carrier track", from_=2.05, to=12.7, lanes=[0.0]), trackEnds(name="carriage track", from_=33.2, to=46.3, lanes=[lane_a, -13.05])]
 
 
-def foot_tracks():
-    # models/nandgate/footpin.go:126
-    out = []
-    for t in foot_track_ends():
-        t = t.copy()
-        out = (out + [foot_track(t.name, t.y, t.from_, t.to)])
-    return out
-
-
-def foot_track(name, y, from_, to):
-    # models/nandgate/footpin.go:135
-    def local_func(ctx, doc):
-        tool, err = side_prism(ctx, doc, [vertex(x=-3.0, y=-5.0, r=0.0), vertex(x=groove_y, y=-5.0, r=0.0), vertex(x=groove_y, y=-2.85, r=0.0), vertex(x=track_y, y=track_top, r=0.0), vertex(x=track_y, y=1.0, r=0.0), vertex(x=-2.15, y=1.0, r=0.0), vertex(x=-2.15, y=track_top, r=0.0), vertex(x=-3.0, y=-2.85, r=0.0)], (((to - from_) + foot_t) + 0.8))
-        if (err is not None):
-            return None, err
-        return quarter_turn(ctx, tool, rt.fdiv(((from_ + to)), 2.0), y)
-    return maker(name=name, make=local_func)
+def foot_track(from_, to, *lanes):
+    # models/nandgate/footpin.go:92
+    lanes = list(lanes)
+    outlines = []
+    for y in lanes:
+        outlines = (outlines + [rounded([vertex(x=(y - groove_y), y=-5.0, r=0.0), vertex(x=(y + groove_y), y=-5.0, r=0.0), vertex(x=(y + groove_y), y=-2.85, r=0.0), vertex(x=(y + track_y), y=track_top, r=0.0), vertex(x=(y + track_y), y=1.0, r=0.0), vertex(x=(y - track_y), y=1.0, r=0.0), vertex(x=(y - track_y), y=track_top, r=0.0), vertex(x=(y - groove_y), y=-2.85, r=0.0)])])
+    return shape(name="foot pin track", on=on_side, from_=((from_ - 1.0) - track_ease), to=((to + 1.0) + track_ease), outlines=outlines)
 
 
 def key_outline():
-    # models/nandgate/key.go:41
+    # models/nandgate/key.go:39
     def local_func(radius, off):
         return gomath.sqrt(((((void_r - radius)) * ((void_r - radius))) - (off * off)))
     reach = local_func
@@ -923,29 +1004,14 @@ def key_outline():
 
 
 def key(ctx, doc):
-    # models/nandgate/key.go:75
-    def local_func(s):
-        draw_steps(s, key_outline())
-    return extrude(ctx, doc, r3.Vec(), r3.Vec(y=1.0), key_t, 0, local_func)
+    # models/nandgate/key.go:73
+    return shape(name="key", to=key_t, outlines=[key_outline()]).body(ctx, doc)
 
 
-def keyed(ctx, doc, post, x, y, r, held):
-    # models/nandgate/key.go:81
+def key_slots(x, r, held):
+    # models/nandgate/key.go:79
     low = ((held + key_air) - slot_gap)
-    flat, err = prism(ctx, doc, (low - 0.05), ((held + post_over) + 1.0), box((x + flat_x), ((y - r) - 1.0), ((x + r) + 1.0), ((y + r) + 1.0)))
-    if (err is not None):
-        return None, gofmt.errorf("flat: %w", err)
-    post, err = cut(ctx, post, flat)
-    if (err is not None):
-        return None, gofmt.errorf("flat cut: %w", err)
-    half = 1.2
-    slot, err = prism(ctx, doc, low, ((held + key_top) + slot_gap), box(((x - r) - 1.0), (y - half), ((x + r) + 1.0), (y + half)))
-    if (err is not None):
-        return None, gofmt.errorf("slot: %w", err)
-    post, err = cut(ctx, post, slot)
-    if (err is not None):
-        return None, gofmt.errorf("slot cut: %w", err)
-    return post, None
+    return [shape(name="post's flat", from_=(low - 0.05), to=((held + post_over) + 1.0), outlines=all_rounded(box((x + flat_x), ((-r) - 1.0), ((x + r) + 1.0), (r + 1.0)))).cut, shape(name="key slot", on=on_side, from_=((x - r) - 1.0), to=((x + r) + 1.0), outlines=all_rounded(box(-1.2, low, 1.2, ((held + key_top) + slot_gap)))).cut]
 
 
 def latch_slider(ctx, doc):
@@ -953,87 +1019,43 @@ def latch_slider(ctx, doc):
     body_2, err = windowed(ctx, doc, [vertex(x=-20.0, y=-0.95, r=1.0), vertex(x=-5.45, y=-0.95, r=0.5), vertex(x=-5.45, y=-5.0, r=1.0), vertex(x=22.4, y=-5.0, r=1.0), vertex(x=22.4, y=5.0, r=1.0), vertex(x=-20.0, y=5.0, r=1.0)], latch_slider_h, latch_hook, 1.0, 2.61, False)
     if (err is not None):
         return None, err
-    pin, err = up_pin(ctx, doc, slider_pin_x, slider_pin_y, latch_slider_h, 8.65, 0.6)
-    if (err is not None):
-        return None, gofmt.errorf("pin: %w", err)
-    body_2, err = union(ctx, body_2, pin)
-    if (err is not None):
-        return None, gofmt.errorf("pin union: %w", err)
-    return foot_hole(ctx, doc, body_2, latch_foot_x, False)
+    return apply(ctx, doc, body_2, up_pin(slider_pin_x, slider_pin_y, latch_slider_h, 8.65, 0.6).join, foot_hole(latch_foot_x, False).cut)
 
 
-def up_pin(ctx, doc, x, y, z, top, r):
-    # models/nandgate/latch.go:89
+def up_pin(x, y, z, top, r):
+    # models/nandgate/latch.go:82
     rx, rz = run10(r)
-    return turned(ctx, doc, x, y, [line(0.0, (z - sunk)), line((pin_r + foot_of(r)), (z - sunk)), line((pin_r + foot_of(r)), z), step(r=(pin_r + rx), z=(z + rz), arc=True, cr=(pin_r + r), cz=(z + r), cw=True), line(pin_r, (z + r)), line(pin_r, top), line(0.0, top)])
+    return turned(name="pin", x=x, y=y, outline=[line(0.0, (z - sunk)), line((pin_r + foot_of(r)), (z - sunk)), line((pin_r + foot_of(r)), z), step(r=(pin_r + rx), z=(z + rz), arc=True, cr=(pin_r + r), cz=(z + r), cw=True), line(pin_r, (z + r)), line(pin_r, top), line(0.0, top)])
 
 
-def swing_bore(ctx, doc):
-    # models/nandgate/latch.go:99
-    return turned(ctx, doc, 0.0, 0.0, [line(0.0, -1.0), line(4.65, -1.0), line(swing_b, 0.7), line(swing_b, 4.0), line(0.0, 4.0)])
+def swing_bore():
+    # models/nandgate/latch.go:92
+    return turned(name="bore", x=0.0, y=0.0, outline=[line(0.0, -1.0), line(4.65, -1.0), line(swing_b, 0.7), line(swing_b, 4.0), line(0.0, 4.0)])
 
 
 def crank(ctx, doc):
-    # models/nandgate/latch.go:107
+    # models/nandgate/latch.go:100
     half = 2.35
     reach = gomath.hypot(4.7, fork_y)
     s, c = gomath.sincos(cam_lead)
     px, py = (cam_r * s), (cam_r * c)
-    body_2, err = disc(ctx, doc, 0.0, 0.0, seat_r, 0.0, swing_t)
+    body_2, err = shape(name="arm", to=swing_t, outlines=all_rounded([vertex(x=-4.3, y=0.0, r=0.0), vertex(x=4.3, y=0.0, r=0.0), vertex(x=4.3, y=(py - 3.0), r=1.0), vertex(x=px, y=(py - 3.0), r=0.0), vertex(x=px, y=(py + 3.0), r=0.0), vertex(x=3.3, y=((reach + half) + 2.0), r=0.0), vertex(x=-4.3, y=((reach + half) + 2.0), r=1.0)])).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("boss: %w", err)
-    arm, err = prism(ctx, doc, 0.0, swing_t, [vertex(x=-4.3, y=0.0, r=0.0), vertex(x=4.3, y=0.0, r=0.0), vertex(x=4.3, y=(py - 3.0), r=1.0), vertex(x=px, y=(py - 3.0), r=0.0), vertex(x=px, y=(py + 3.0), r=0.0), vertex(x=3.3, y=((reach + half) + 2.0), r=0.0), vertex(x=-4.3, y=((reach + half) + 2.0), r=1.0)])
-    if (err is not None):
-        return None, gofmt.errorf("arm: %w", err)
-    tip, err = disc(ctx, doc, px, py, 3.0, 0.0, swing_t)
-    if (err is not None):
-        return None, gofmt.errorf("tip: %w", err)
-    pin, err = up_pin(ctx, doc, px, py, swing_t, 8.05, swing_pin)
-    if (err is not None):
-        return None, gofmt.errorf("pin: %w", err)
-    for add in [arm, tip, pin]:
-        body_2, err = union(ctx, body_2, add)
-        if (err is not None):
-            return None, gofmt.errorf("union: %w", err)
-    fork, err = prism(ctx, doc, -1.0, 4.0, [vertex(x=(-half), y=(fork_y - half), r=1.0), vertex(x=half, y=(fork_y - half), r=1.0), vertex(x=half, y=(reach + half), r=1.0), vertex(x=(-half), y=(reach + half), r=1.0)])
-    if (err is not None):
-        return None, gofmt.errorf("fork tool: %w", err)
-    body_2, err = cut(ctx, body_2, fork)
-    if (err is not None):
-        return None, gofmt.errorf("fork: %w", err)
-    bore, err = swing_bore(ctx, doc)
-    if (err is not None):
-        return None, gofmt.errorf("bore tool: %w", err)
-    return cut(ctx, body_2, bore)
+        return None, err
+    return apply(ctx, doc, body_2, shape(name="boss and tip", to=swing_t, outlines=[circle(0.0, 0.0, seat_r), circle(px, py, 3.0)]).join, up_pin(px, py, swing_t, 8.05, swing_pin).join, shape(name="fork", from_=-1.0, to=4.0, outlines=all_rounded([vertex(x=(-half), y=(fork_y - half), r=1.0), vertex(x=half, y=(fork_y - half), r=1.0), vertex(x=half, y=(reach + half), r=1.0), vertex(x=(-half), y=(reach + half), r=1.0)])).cut, swing_bore().cut)
 
 
 def finger(ctx, doc):
-    # models/nandgate/latch.go:150
-    body_2, err = disc(ctx, doc, 0.0, 0.0, seat_r, 0.0, swing_t)
-    if (err is not None):
-        return None, gofmt.errorf("boss: %w", err)
+    # models/nandgate/latch.go:119
     wide, narrow = gusset(2.0, seat_r)
-    arm, err = prism(ctx, doc, 0.0, swing_t, [vertex(x=0.0, y=(-wide.x), r=0.0), vertex(x=wide.y, y=(-wide.x), r=0.0), vertex(x=narrow.y, y=(-narrow.x), r=0.0), vertex(x=finger_l, y=-2.0, r=0.0), vertex(x=finger_l, y=2.0, r=0.0), vertex(x=narrow.y, y=narrow.x, r=0.0), vertex(x=wide.y, y=wide.x, r=0.0), vertex(x=0.0, y=wide.x, r=0.0)])
+    body_2, err = shape(name="arm", to=swing_t, outlines=all_rounded([vertex(x=0.0, y=(-wide.x), r=0.0), vertex(x=wide.y, y=(-wide.x), r=0.0), vertex(x=narrow.y, y=(-narrow.x), r=0.0), vertex(x=finger_l, y=-2.0, r=0.0), vertex(x=finger_l, y=2.0, r=0.0), vertex(x=narrow.y, y=narrow.x, r=0.0), vertex(x=wide.y, y=wide.x, r=0.0), vertex(x=0.0, y=wide.x, r=0.0)])).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("arm: %w", err)
-    tip, err = disc(ctx, doc, finger_l, 0.0, 2.95, 0.0, swing_t)
-    if (err is not None):
-        return None, gofmt.errorf("tip: %w", err)
-    pin, err = up_pin(ctx, doc, finger_l, 0.0, swing_t, 8.05, 0.9)
-    if (err is not None):
-        return None, gofmt.errorf("pin: %w", err)
-    for add in [arm, tip, pin]:
-        body_2, err = union(ctx, body_2, add)
-        if (err is not None):
-            return None, gofmt.errorf("union: %w", err)
-    bore, err = swing_bore(ctx, doc)
-    if (err is not None):
-        return None, gofmt.errorf("bore tool: %w", err)
-    return cut(ctx, body_2, bore)
+        return None, err
+    return apply(ctx, doc, body_2, shape(name="boss and tip", to=swing_t, outlines=[circle(0.0, 0.0, seat_r), circle(finger_l, 0.0, 2.95)]).join, up_pin(finger_l, 0.0, swing_t, 8.05, 0.9).join, swing_bore().cut)
 
 
 def grown(drawn, solid_inside):
-    # models/nandgate/latch.go:183
+    # models/nandgate/latch.go:134
     n = len(drawn)
     p = [[0.0 for _ in range(2)] for _ in range(n)]
     area = 0.0
@@ -1064,7 +1086,7 @@ def grown(drawn, solid_inside):
 
 
 def cam_slot():
-    # models/nandgate/latch.go:217
+    # models/nandgate/latch.go:168
     p = cam()
     ux, uy = unit((p.corner[0] - p.start[0]), (p.corner[1] - p.start[1]))
     def local_func(q, along, across, r):
@@ -1076,43 +1098,20 @@ def cam_slot():
 
 
 def button(ctx, doc):
-    # models/nandgate/latch.go:236
-    body_2, err = prism(ctx, doc, button_z, button_hi, [vertex(x=button_x0, y=-10.9, r=0.8), vertex(x=button_x1, y=-10.9, r=0.8), vertex(x=button_x1, y=button_half, r=0.8), vertex(x=button_x0, y=button_half, r=0.8), vertex(x=button_x0, y=tail_half, r=1.0), vertex(x=button_end, y=tail_half, r=2.0), vertex(x=button_end, y=-7.0, r=2.0), vertex(x=button_x0, y=-7.0, r=1.0)])
+    # models/nandgate/latch.go:187
+    body_2, err = shape(name="plate", from_=button_z, to=button_hi, outlines=all_rounded([vertex(x=button_x0, y=-10.9, r=0.8), vertex(x=button_x1, y=-10.9, r=0.8), vertex(x=button_x1, y=button_half, r=0.8), vertex(x=button_x0, y=button_half, r=0.8), vertex(x=button_x0, y=tail_half, r=1.0), vertex(x=button_end, y=tail_half, r=2.0), vertex(x=button_end, y=-7.0, r=2.0), vertex(x=button_x0, y=-7.0, r=1.0)])).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("plate: %w", err)
+        return None, err
     body_2, err = decad.chamfer_large_outer(ctx, body_2, button_hi)
     if (err is not None):
         return None, err
-    roof, err = side_prism(ctx, doc, [vertex(x=-11.9, y=9.75, r=0.0), vertex(x=11.9, y=9.75, r=0.0), vertex(x=11.9, y=14.3, r=0.0), vertex(x=8.2, y=18.0, r=0.0), vertex(x=-8.2, y=18.0, r=0.0), vertex(x=-11.9, y=14.3, r=0.0)], 80.5)
-    if (err is not None):
-        return None, gofmt.errorf("bevel tool: %w", err)
-    roof, err = quarter_turn(ctx, roof, -41.75, 0.0)
-    if (err is not None):
-        return None, gofmt.errorf("bevel tool: %w", err)
-    body_2, err = decad.intersect(body_2, roof).do(ctx, at="models/nandgate/latch.go:257")
-    if (err is not None):
-        return None, gofmt.errorf("bevel: %w", err)
-    slot, err = prism(ctx, doc, 9.75, 14.75, cam_slot())
-    if (err is not None):
-        return None, gofmt.errorf("cam slot tool: %w", err)
-    body_2, err = cut(ctx, body_2, slot)
-    if (err is not None):
-        return None, gofmt.errorf("cam slot: %w", err)
-    ring, err = prism(ctx, doc, 9.75, 14.75, grown(track, False), grown(heart, True))
-    if (err is not None):
-        return None, gofmt.errorf("track tool: %w", err)
-    body_2, err = cut(ctx, body_2, ring)
-    if (err is not None):
-        return None, gofmt.errorf("track: %w", err)
+    bevel = [vertex(x=11.9, y=14.3, r=0.0), vertex(x=11.9, y=18.0, r=0.0), vertex(x=8.2, y=18.0, r=0.0)]
     rx, rz = run10(return_v)
-    post, err = turned(ctx, doc, return_x, return_y, [line(0.0, 0.6), line(return_r, 0.6), step(r=return_r, z=9.95, arc=True, cr=3.0, cz=9.95, cw=True), line((return_r + rx), (button_z - rz)), line((return_r + foot_of(return_v)), button_z), line((return_r + foot_of(return_v)), 11.75), line(0.0, 11.75)])
-    if (err is not None):
-        return None, gofmt.errorf("band post: %w", err)
-    return union(ctx, body_2, post)
+    return apply(ctx, doc, body_2, shape(name="bevels", on=on_side, from_=-82.0, to=-1.5, outlines=all_rounded(bevel, facing(-1.0, bevel))).cut, shape(name="cam slot and track", from_=9.75, to=14.75, outlines=all_rounded(cam_slot(), grown(track, False)), holes=all_rounded(grown(heart, True))).cut, turned(name="band post", x=return_x, y=return_y, outline=[line(0.0, 0.6), line(return_r, 0.6), step(r=return_r, z=9.95, arc=True, cr=3.0, cz=9.95, cw=True), line((return_r + rx), (button_z - rz)), line((return_r + foot_of(return_v)), button_z), line((return_r + foot_of(return_v)), 11.75), line(0.0, 11.75)]).join)
 
 
 def latch_base(ctx, doc):
-    # models/nandgate/latch.go:287
+    # models/nandgate/latch.go:213
     def local_func(o):
         o = rt.copy_array(rt.clone(o))
         for i in range(len(o)):
@@ -1120,91 +1119,65 @@ def latch_base(ctx, doc):
             o[i].y = (o[i].y + 13.05)
         return o
     shifted = local_func
-    def local_func_2(in_, out):
-        return [vertex(x=plate_x2, y=in_, r=0.0), vertex(x=clip_end, y=in_, r=0.0), vertex(x=clip_end, y=out, r=0.0), vertex(x=plate_x2, y=out, r=0.0)]
-    arm = local_func_2
-    body_2, err = prism(ctx, doc, -4.0, 0.0, rt.copy_array(rt.concat([vertex(x=-48.9, y=0.2, r=1.0), vertex(x=plate_x2, y=0.2, r=0.0)], arm(clip_in, clip_out), arm(22.1, 24.1), [vertex(x=plate_x2, y=25.9, r=0.0), vertex(x=-48.9, y=25.9, r=1.0)])))
+    def local_func_2(name, top, *outlines):
+        outlines = list(outlines)
+        for i_2, o_2 in enumerate(outlines):
+            outlines[i_2] = shifted(o_2)
+        return shape(name=name, from_=-1.0, to=top, outlines=all_rounded(*outlines))
+    raise_ = local_func_2
+    body_2, err = shape(name="plate", from_=-4.0, outlines=all_rounded([vertex(x=-48.9, y=0.2, r=1.0), vertex(x=clip_root, y=0.2, r=0.0), vertex(x=clip_root, y=clip_in, r=1.0), vertex(x=clip_end, y=clip_in, r=0.0), vertex(x=clip_end, y=4.0, r=0.0), vertex(x=clip_root, y=4.0, r=0.6), vertex(x=clip_root, y=5.2, r=0.6), vertex(x=plate_x2, y=5.2, r=0.0), vertex(x=plate_x2, y=20.9, r=0.0), vertex(x=clip_root, y=20.9, r=0.6), vertex(x=clip_root, y=22.1, r=0.6), vertex(x=clip_end, y=22.1, r=0.0), vertex(x=clip_end, y=24.1, r=0.0), vertex(x=clip_root, y=24.1, r=1.0), vertex(x=clip_root, y=25.9, r=0.0), vertex(x=-48.9, y=25.9, r=1.0)])).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("plate: %w", err)
-    def local_func_3(name, top, o_2):
-        def local_func_4(ctx_2, doc_2):
-            return prism(ctx_2, doc_2, -1.0, top, shifted(o_2))
-        return maker(name=name, make=local_func_4)
-    raise_ = local_func_3
-    def local_func_5(name_2, px, py):
-        def local_func_6(ctx_3, doc_3):
-            ox, oz = run10(top_root)
-            body_3, err_2 = turned(ctx_3, doc_3, (31.1 + px), (13.05 + py), [line(0.0, -1.0), line(5.1, -1.0), line(5.1, -0.2), line(seat_r, out_root), line(seat_r, seat_z), line((swing_r + foot_of(top_root)), seat_z), step(r=(swing_r + ox), z=(seat_z + oz), arc=True, cr=3.1, cz=6.5, cw=True), line(swing_r, 6.5), line(swing_r, 9.35), line(0.0, 9.35)])
-            return body_3, err_2
-        return maker(name=name_2, make=local_func_6)
-    swing_post = local_func_5
-    def local_func_7(ctx_4, doc_4):
-        return disc(ctx_4, doc_4, -43.4, 5.45, anchor_pad, -1.0, anchor_top)
-    makers = [swing_post("crank post", crank_x, crank_y), swing_post("finger post", finger_x, track_shift), raise_("slider guide", wall_top, [vertex(x=5.0, y=5.35, r=1.0), vertex(x=30.95, y=5.35, r=0.0), vertex(x=30.95, y=7.7, r=0.0), vertex(x=5.0, y=7.7, r=0.0)]), raise_("slider guide", wall_top, [vertex(x=5.0, y=-7.7, r=0.0), vertex(x=30.95, y=-7.7, r=0.0), vertex(x=30.95, y=-5.35, r=0.0), vertex(x=5.0, y=-5.35, r=1.0)]), raise_("in stop", wall_top, [vertex(x=in_stop, y=-9.8, r=round), vertex(x=-27.55, y=-9.8, r=round), vertex(x=-27.55, y=-5.4, r=round), vertex(x=in_stop, y=-5.4, r=round)]), maker(name="band pin pad", make=local_func_7)]
+        return None, err
+    def local_func_3(name_2, px, py):
+        ox, oz = run10(top_root)
+        return turned(name=name_2, x=(31.1 + px), y=(13.05 + py), outline=[line(0.0, -1.0), line(5.1, -1.0), line(5.1, -0.2), line(seat_r, out_root), line(seat_r, seat_z), line((swing_r + foot_of(top_root)), seat_z), step(r=(swing_r + ox), z=(seat_z + oz), arc=True, cr=3.1, cz=6.5, cw=True), line(swing_r, 6.5), line(swing_r, 9.35), line(0.0, 9.35)])
+    swing_post = local_func_3
     clips = [-32.0, -8.0]
+    side_walls, ledges = [], []
     for side in [1.0, -1.0]:
         from_ = -56.0
-        for i_2 in range((len(clips) + 1)):
+        for i_3 in range((len(clips) + 1)):
             to = 17.5
-            if (i_2 < len(clips)):
-                to = ((clips[i_2] - clip_half) - 1.0)
+            if (i_3 < len(clips)):
+                to = ((clips[i_3] - clip_half) - 1.0)
             wall = box(from_, wall_in, to, wall_out)
-            if ((side > 0.0) and (i_2 == 0)):
+            if ((side > 0.0) and (i_3 == 0)):
                 wall = [vertex(x=-59.75, y=7.35, r=round), vertex(x=out_stop, y=7.35, r=round), vertex(x=out_stop, y=wall_in, r=round), vertex(x=to, y=wall_in, r=0.0), vertex(x=to, y=wall_out, r=0.0), vertex(x=-59.75, y=wall_out, r=0.0)]
-            makers = (makers + [raise_("side wall", 17.0, flip_y(side, wall))])
+            side_walls = (side_walls + [flip_y(side, wall)])
             ledge = box(from_, ledge_in, to, 11.75)
-            if (i_2 == 0):
+            if (i_3 == 0):
                 ledge = [vertex(x=-57.95, y=7.9, r=0.0), vertex(x=-56.15, y=ledge_in, r=0.0), vertex(x=to, y=ledge_in, r=0.0), vertex(x=to, y=11.75, r=0.0), vertex(x=-57.95, y=11.75, r=0.0)]
-            if ((side > 0.0) or (i_2 > 0)):
-                makers = (makers + [raise_("ledge", 10.4, flip_y(side, ledge))])
-            if (i_2 < len(clips)):
-                from_ = ((clips[i_2] + clip_half) + 1.0)
-                makers = (makers + [button_clip((31.1 + clips[i_2]), 13.05, side)])
-    body_2, err = apply(ctx, doc, body_2, cut, [clip_slit(-1.2, clip_in), clip_back_slit(clip_out, 1.0), clip_lowered(clip_in, clip_out), clip_slit(24.1, 27.3), clip_back_slit(22.1, -1.0), clip_lowered(22.1, 24.1)])
-    if (err is not None):
-        return None, err
-    body_2, err = apply(ctx, doc, body_2, union, [clip_ridge_at(clip_out, 1.0), clip_ridge_at(22.1, -1.0)])
-    if (err is not None):
-        return None, err
-    body_2, err = apply(ctx, doc, body_2, cut, side_bevels(-48.9, 48.25, 13.05, latch_half))
-    if (err is not None):
-        return None, err
-    body_2, err = apply(ctx, doc, body_2, union, makers)
-    if (err is not None):
-        return None, err
-    return apply(ctx, doc, body_2, cut, [join_socket(13.05), band_slot(-43.4, 5.45, anchor_top), foot_track("slider track", 13.05, 36.1, 45.5)])
+            if ((side > 0.0) or (i_3 > 0)):
+                ledges = (ledges + [flip_y(side, ledge)])
+            if (i_3 < len(clips)):
+                from_ = ((clips[i_3] + clip_half) + 1.0)
+    features = [clips_lowered(box(plate_x2, 1.0, 69.8, 5.0), box(plate_x2, 21.1, 69.8, 25.1)).cut, clip_ridges(armSide(y=4.0, side=1.0), armSide(y=22.1, side=-1.0)).join, side_bevels(-48.9, 48.25, 13.05, latch_half).cut, swing_post("crank post", crank_x, crank_y).join, swing_post("finger post", finger_x, track_shift).join, raise_("slider guides and stop", wall_top, [vertex(x=5.0, y=5.35, r=1.0), vertex(x=30.95, y=5.35, r=0.0), vertex(x=30.95, y=7.7, r=0.0), vertex(x=5.0, y=7.7, r=0.0)], [vertex(x=5.0, y=-7.7, r=0.0), vertex(x=30.95, y=-7.7, r=0.0), vertex(x=30.95, y=-5.35, r=0.0), vertex(x=5.0, y=-5.35, r=1.0)], [vertex(x=in_stop, y=-9.8, r=round), vertex(x=-27.55, y=-9.8, r=round), vertex(x=-27.55, y=-5.4, r=round), vertex(x=in_stop, y=-5.4, r=round)]).join, shape(name="band pin pad", from_=-1.0, to=anchor_top, outlines=[circle(-43.4, 5.45, anchor_pad)]).join, raise_("side walls", 17.0, *side_walls).join, raise_("ledges", 10.4, *ledges).join]
+    for clip in clips:
+        features = (features + [button_clips((31.1 + clip), 13.05).join])
+    return apply(ctx, doc, body_2, *(features + [join_sockets(13.05).cut, band_slots(anchor_top, vertex(x=-43.4, y=5.45)).cut, foot_track(36.1, 45.5, 13.05).cut]))
 
 
 def side_bevels(x0, x1, y, half):
-    # models/nandgate/latch.go:389
-    out = []
+    # models/nandgate/latch.go:312
+    outlines = []
     for side in [1.0, -1.0]:
         for z in [rt.Record(face=0.0, up=1.0), rt.Record(face=-4.0, up=-1.0)]:
             z = z.copy()
-            def local_func(ctx, doc, *, z=z, side=side):
-                o = [vertex(x=((half - edge_cut) - 1.0), y=(z.face + z.up), r=0.0), vertex(x=(half + 0.5), y=(z.face - (z.up * 1.0)), r=0.0), vertex(x=(half + 0.5), y=(z.face + z.up), r=0.0)]
-                if (z.up < 0.0):
-                    rt.reverse(o)
-                tool, err = side_prism(ctx, doc, facing(side, o), ((x1 - x0) + 1.0))
-                if (err is not None):
-                    return None, err
-                return quarter_turn(ctx, tool, rt.fdiv((((x0 + x1) - 1.0)), 2.0), y)
-            out = (out + [maker(name="side bevel", make=local_func)])
-    return out
+            o = [vertex(x=((half - edge_cut) - 1.0), y=(z.face + z.up), r=0.0), vertex(x=(half + 0.5), y=(z.face - (z.up * 1.0)), r=0.0), vertex(x=(half + 0.5), y=(z.face + z.up), r=0.0)]
+            if (z.up < 0.0):
+                rt.reverse(o)
+            outlines = (outlines + [rounded(across(y, facing(side, o)))])
+    return shape(name="side bevels", on=on_side, from_=(x0 - 1.0), to=x1, outlines=outlines)
 
 
-def button_clip(x, y, side):
-    # models/nandgate/latch.go:410
-    def local_func(ctx, doc):
-        body_2, err = side_prism(ctx, doc, facing(side, [vertex(x=10.45, y=-1.0, r=0.0), vertex(x=wall_out, y=-1.0, r=0.0), vertex(x=wall_out, y=17.5, r=0.0), vertex(x=10.9, y=17.5, r=0.0), vertex(x=10.05, y=16.65, r=0.0), vertex(x=wall_in, y=15.45, r=0.0), vertex(x=wall_in, y=0.8, r=0.0), vertex(x=10.45, y=0.0, r=0.0)]), 10.0)
-        if (err is not None):
-            return None, err
-        return quarter_turn(ctx, body_2, x, y)
-    return maker(name="button clip", make=local_func)
+def button_clips(x, y):
+    # models/nandgate/latch.go:327
+    clip = [vertex(x=10.45, y=-1.0, r=0.0), vertex(x=wall_out, y=-1.0, r=0.0), vertex(x=wall_out, y=17.5, r=0.0), vertex(x=10.9, y=17.5, r=0.0), vertex(x=10.05, y=16.65, r=0.0), vertex(x=wall_in, y=15.45, r=0.0), vertex(x=wall_in, y=0.8, r=0.0), vertex(x=10.45, y=0.0, r=0.0)]
+    return shape(name="button clips", on=on_side, from_=(x - clip_half), to=(x + clip_half), outlines=all_rounded(across(y, clip), across(y, facing(-1.0, clip))))
 
 
 def latch_parts(l, n, at, lane):
-    # models/nandgate/latch.go:430
+    # models/nandgate/latch.go:343
     l = l.copy()
     at = at.copy()
     out = []
@@ -1323,27 +1296,27 @@ def solve_latched(set):
 
 
 def link(ctx, doc):
-    # models/nandgate/link.go:46
+    # models/nandgate/link.go:45
     end = [vertex(x=1.7, y=0.4, r=0.0), vertex(x=-0.15, y=0.4, r=0.0), vertex(x=-0.8, y=1.05, r=0.0), vertex(x=-0.8, y=1.1287867965644036, r=0.0), vertex(x=0.5, y=2.4287867965644034, r=0.0), vertex(x=0.5, y=9.4, r=0.0), vertex(x=-0.1, y=10.0, r=0.0), vertex(x=-0.1, y=11.0, r=0.0), vertex(x=0.5, y=11.6, r=0.0), vertex(x=0.5, y=17.0, r=1.0), vertex(x=7.3, y=17.0, r=1.0), vertex(x=7.3, y=9.7, r=1.0)]
     mirrored = rt.copy_array(rt.clone(end))
     for i in range(len(mirrored)):
         mirrored[i].x = (link_span - mirrored[i].x)
     rt.reverse(mirrored)
     under = [vertex(x=18.1, y=15.0, r=1.0), vertex(x=14.8, y=15.0, r=1.0), vertex(x=14.8, y=1.35, r=0.0), vertex(x=12.5, y=1.35, r=0.0), vertex(x=12.5, y=6.0, r=0.6), vertex(x=7.3, y=6.0, r=0.6), vertex(x=7.3, y=1.35, r=0.0), vertex(x=5.0, y=1.35, r=0.0), vertex(x=5.0, y=15.0, r=1.0), vertex(x=1.7, y=15.0, r=1.0)]
-    return side_prism(ctx, doc, rt.copy_array(rt.concat(end, mirrored, under)), link_w)
+    return shape(name="link", on=on_front, from_=-2.24, to=2.24, outlines=all_rounded(rt.copy_array(rt.concat(end, mirrored, under)))).body(ctx, doc)
 
 
 def windowed(ctx, doc, outline, high, hook, dir, half, both):
-    # models/nandgate/link.go:72
+    # models/nandgate/link.go:71
     def local_func(a, b, r):
         o = [vertex(x=(hook + (dir * a)), y=(-half), r=r), vertex(x=(hook + (dir * b)), y=(-half), r=window_corner), vertex(x=(hook + (dir * b)), y=half, r=window_corner), vertex(x=(hook + (dir * a)), y=half, r=r)]
         if (dir < 0.0):
             rt.reverse(o)
         return o
     window = local_func
-    body_2, err = prism(ctx, doc, 0.0, high, outline, window(0.0, finger_end, 0.0), window(tongue_x0, tongue_x1, window_corner))
+    body_2, err = shape(name="outline", to=high, outlines=all_rounded(outline), holes=all_rounded(window(0.0, finger_end, 0.0), window(tongue_x0, tongue_x1, window_corner))).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("outline: %w", err)
+        return None, err
     o_2 = [vertex(x=(hook - (dir * window_back)), y=-1.0, r=0.0), vertex(x=(hook - (dir * window_back)), y=0.95, r=0.0), vertex(x=(hook + (dir * 0.2)), y=2.3, r=0.0)]
     if both:
         o_2 = (o_2 + [vertex(x=(hook + (dir * 0.2)), y=((high - window_chamf) - 0.2), r=0.0), vertex(x=(hook - (dir * window_back)), y=((high - window_chamf) + window_back), r=0.0), vertex(x=(hook - (dir * window_back)), y=(high + 1.0), r=0.0), vertex(x=(hook + (dir * 0.5)), y=(high + 1.0), r=0.0)])
@@ -1352,30 +1325,18 @@ def windowed(ctx, doc, outline, high, hook, dir, half, both):
     o_2 = (o_2 + [vertex(x=(hook + (dir * 0.5)), y=-1.0, r=0.0)])
     if (dir > 0.0):
         rt.reverse(o_2)
-    wedge, err = side_prism(ctx, doc, o_2, (2.0 * half))
-    if (err is not None):
-        return None, gofmt.errorf("chamfer tool: %w", err)
-    body_2, err = cut(ctx, body_2, wedge)
-    if (err is not None):
-        return None, gofmt.errorf("chamfer: %w", err)
-    return body_2, None
+    return shape(name="hook's face", on=on_front, from_=(-half), to=half, outlines=all_rounded(o_2)).cut(ctx, doc, body_2)
 
 
 def input_slider(ctx, doc):
-    # models/nandgate/link.go:110
+    # models/nandgate/link.go:103
     body_2, err = windowed(ctx, doc, [vertex(x=input_end, y=-5.0, r=1.0), vertex(x=-4.0, y=-5.0, r=0.5), vertex(x=-4.0, y=-6.5, r=0.7), vertex(x=4.0, y=-6.5, r=0.7), vertex(x=4.0, y=-2.6, r=0.6), vertex(x=15.0, y=-2.6, r=0.8), vertex(x=15.0, y=2.6, r=0.8), vertex(x=4.0, y=2.6, r=0.6), vertex(x=4.0, y=lug_side, r=0.7), vertex(x=-4.0, y=lug_side, r=0.7), vertex(x=-4.0, y=5.0, r=0.5), vertex(x=input_end, y=5.0, r=1.0)], slider_h, input_hook, -1.0, window_y, False)
     if (err is not None):
         return None, err
     body_2, err = decad.chamfer_large_outer(ctx, body_2, 0.0, slider_h)
     if (err is not None):
         return None, err
-    rib, err = prism(ctx, doc, 4.0, 8.65, [vertex(x=4.0, y=-2.0, r=0.5), vertex(x=rib_x, y=-2.0, r=0.0), vertex(x=rib_x, y=2.0, r=0.0), vertex(x=4.0, y=2.0, r=0.5)])
-    if (err is not None):
-        return None, gofmt.errorf("rib: %w", err)
-    body_2, err = union(ctx, body_2, rib)
-    if (err is not None):
-        return None, gofmt.errorf("rib union: %w", err)
-    return foot_hole(ctx, doc, body_2, input_foot_x, False)
+    return apply(ctx, doc, body_2, shape(name="rib", from_=4.0, to=8.65, outlines=all_rounded([vertex(x=4.0, y=-2.0, r=0.5), vertex(x=rib_x, y=-2.0, r=0.0), vertex(x=rib_x, y=2.0, r=0.0), vertex(x=4.0, y=2.0, r=0.5)])).join, foot_hole(input_foot_x, False).cut)
 
 
 def lever_turn(travel):
@@ -1426,17 +1387,9 @@ def lever(ctx, doc):
     while (i_2 > 0):
         outline = (outline + [vertex(x=(pivot_x + side[i_2].x), y=(-side[i_2].y), r=side[i_2].r)])
         i_2 -= 1
-    body_2, err = prism(ctx, doc, lever_z, lever_hi, outline)
+    body_2, err = shape(name="arm", from_=lever_z, to=lever_hi, outlines=all_rounded(outline)).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("arm: %w", err)
-    for d in [rt.Record(name="hub", r=hub_r, z0=hub_z, z1=11.95), rt.Record(name="boss", r=boss_r, z0=lever_z, z1=lever_hi)]:
-        d = d.copy()
-        tool, err_2 = disc(ctx, doc, pivot_x, 0.0, d.r, d.z0, d.z1)
-        if (err_2 is not None):
-            return None, gofmt.errorf("%s: %w", d.name, err_2)
-        body_2, err_2 = union(ctx, body_2, tool)
-        if (err_2 is not None):
-            return None, gofmt.errorf("%s union: %w", d.name, err_2)
+        return None, err
     x, z = run10(pin_root)
     def local_func(r, *end):
         end = list(end)
@@ -1444,30 +1397,30 @@ def lever(ctx, doc):
     rooted = local_func
     drive = rooted(lever_pin, line(0.0, pin_end), line(lever_pin, pin_end))
     hold = rooted(_band_pin, line(0.0, band_low), line(band_rim, band_low), line(band_rim, 6.5), line(_band_pin, 7.2))
-    for p_4 in [rt.Record(y=arm_in, outline=drive), rt.Record(y=-23.0, outline=drive), rt.Record(y=arm_out, outline=hold)]:
-        p_4 = p_4.copy()
-        pin, err_3 = turned(ctx, doc, pivot_x, p_4.y, p_4.outline)
-        if (err_3 is not None):
-            return None, gofmt.errorf("pin at %g: %w", p_4.y, err_3)
-        side_2 = gomath.copysign(1.0, p_4.y)
-        if (gomath.abs_(p_4.y) == arm_out):
-            end_2, err_4 = prism(ctx, doc, 9.45, 14.95, flip_y(side_2, box(32.9, 25.1, 43.1, 30.2)))
-            if (err_4 is not None):
-                return None, gofmt.errorf("arm end: %w", err_4)
-            pin, err_4 = cut(ctx, pin, end_2)
-            if (err_4 is not None):
-                return None, gofmt.errorf("arm end cut: %w", err_4)
-        body_2, err_3 = union(ctx, body_2, pin)
-        if (err_3 is not None):
-            return None, gofmt.errorf("pin union at %g: %w", p_4.y, err_3)
-    bore, err = disc(ctx, doc, pivot_x, 0.0, bore_r, 6.95, 14.95)
-    if (err is not None):
-        return None, gofmt.errorf("bore: %w", err)
-    return cut(ctx, body_2, bore)
+    return apply(ctx, doc, body_2, turned(name="hub", x=pivot_x, y=0.0, outline=[line(0.0, hub_z), line(hub_r, hub_z), line(hub_r, lever_z), line(boss_r, lever_z), line(boss_r, lever_hi), line(0.0, lever_hi)]).join, turned(name="short pin", x=pivot_x, y=arm_in, outline=drive).join, outer_pin(turned(name="long pin", x=pivot_x, y=-23.0, outline=drive)), outer_pin(turned(name="band pin", x=pivot_x, y=arm_out, outline=hold)), shape(name="bore", from_=6.95, to=14.95, outlines=[circle(pivot_x, 0.0, bore_r)]).cut)
+
+
+def outer_pin(pin):
+    # models/nandgate/moving.go:83
+    pin = pin.copy()
+    def local_func(ctx, doc, body_2):
+        side = gomath.copysign(1.0, pin.y)
+        past = shape(name="arm end", from_=9.45, to=14.95, outlines=all_rounded(flip_y(side, box(32.9, 25.1, 43.1, 30.2))))
+        added, err = pin.body(ctx, doc)
+        if (err is not None):
+            return None, err
+        added, err = past.cut(ctx, doc, added)
+        if (err is not None):
+            return None, err
+        body_2, err = decad.union(body_2, added).do(ctx, at="models/nandgate/moving.go:95")
+        if (err is not None):
+            return None, gofmt.errorf("join %s: %w", pin.name, err)
+        return body_2, None
+    return local_func
 
 
 def gusset(half, r):
-    # models/nandgate/moving.go:116
+    # models/nandgate/moving.go:105
     slope = gomath.tan(0.6108652381980153)
     x = (half + 1.2)
     y = gomath.sqrt(((r * r) - (x * x)))
@@ -1475,232 +1428,92 @@ def gusset(half, r):
 
 
 def bar(ctx, doc):
-    # models/nandgate/moving.go:125
+    # models/nandgate/moving.go:114
     wide, narrow = gusset(2.5, boss_r)
-    body_2, err = prism(ctx, doc, 6.35, 8.75, [vertex(x=-2.0, y=-13.05, r=0.0), vertex(x=2.0, y=-13.05, r=0.0), vertex(x=2.0, y=-9.5, r=0.0), vertex(x=2.5, y=(-narrow.y), r=0.0), vertex(x=wide.x, y=(-wide.y), r=0.0), vertex(x=wide.x, y=wide.y, r=0.0), vertex(x=2.5, y=narrow.y, r=0.0), vertex(x=2.0, y=9.5, r=0.0), vertex(x=2.0, y=lane_a, r=0.0), vertex(x=-2.0, y=lane_a, r=0.0), vertex(x=-2.0, y=9.5, r=0.0), vertex(x=-2.5, y=narrow.y, r=0.0), vertex(x=(-wide.x), y=wide.y, r=0.0), vertex(x=(-wide.x), y=(-wide.y), r=0.0), vertex(x=-2.5, y=(-narrow.y), r=0.0), vertex(x=-2.0, y=-9.5, r=0.0)])
+    body_2, err = shape(name="beam", from_=6.35, to=8.75, outlines=all_rounded([vertex(x=-2.0, y=-13.05, r=0.0), vertex(x=2.0, y=-13.05, r=0.0), vertex(x=2.0, y=-9.5, r=0.0), vertex(x=2.5, y=(-narrow.y), r=0.0), vertex(x=wide.x, y=(-wide.y), r=0.0), vertex(x=wide.x, y=wide.y, r=0.0), vertex(x=2.5, y=narrow.y, r=0.0), vertex(x=2.0, y=9.5, r=0.0), vertex(x=2.0, y=lane_a, r=0.0), vertex(x=-2.0, y=lane_a, r=0.0), vertex(x=-2.0, y=9.5, r=0.0), vertex(x=-2.5, y=narrow.y, r=0.0), vertex(x=(-wide.x), y=wide.y, r=0.0), vertex(x=(-wide.x), y=(-wide.y), r=0.0), vertex(x=-2.5, y=(-narrow.y), r=0.0), vertex(x=-2.0, y=-9.5, r=0.0)])).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("beam: %w", err)
-    for d in [rt.Record(y=lane_a, r=nose_r), rt.Record(y=-13.05, r=nose_r), rt.Record(y=0.0, r=boss_r)]:
-        d = d.copy()
-        boss, err_2 = disc(ctx, doc, 0.0, d.y, d.r, bar_z0, bar_z1)
-        if (err_2 is not None):
-            return None, gofmt.errorf("boss at %g: %w", d.y, err_2)
-        body_2, err_2 = union(ctx, body_2, boss)
-        if (err_2 is not None):
-            return None, gofmt.errorf("boss union at %g: %w", d.y, err_2)
-    bore, err = disc(ctx, doc, 0.0, 0.0, bore_r, 5.05, 10.05)
-    if (err is not None):
-        return None, gofmt.errorf("bore: %w", err)
-    return cut(ctx, body_2, bore)
+        return None, err
+    return apply(ctx, doc, body_2, shape(name="bosses", from_=bar_z0, to=bar_z1, outlines=[circle(0.0, lane_a, nose_r), circle(0.0, -13.05, nose_r), circle(0.0, 0.0, boss_r)]).join, shape(name="bore", from_=5.05, to=10.05, outlines=[circle(0.0, 0.0, bore_r)]).cut)
 
 
 def carrier(ctx, doc):
-    # models/nandgate/moving.go:166
-    body_2, err = prism(ctx, doc, 0.0, block_t, [vertex(x=tail_x, y=-4.0, r=1.0), vertex(x=0.0, y=-4.0, r=0.5), vertex(x=0.0, y=-8.9, r=1.0), vertex(x=11.9, y=-8.9, r=1.3), vertex(x=11.9, y=-5.0, r=1.0), vertex(x=fork_x, y=-5.0, r=1.0), vertex(x=fork_x, y=fork_y0, r=1.0), vertex(x=11.9, y=fork_y0, r=1.0), vertex(x=11.9, y=wing_y, r=1.3), vertex(x=0.0, y=wing_y, r=1.0), vertex(x=0.0, y=4.0, r=0.5), vertex(x=tail_x, y=4.0, r=1.0)])
+    # models/nandgate/moving.go:144
+    body_2, err = shape(name="block", to=block_t, outlines=all_rounded([vertex(x=tail_x, y=-4.0, r=1.0), vertex(x=0.0, y=-4.0, r=0.5), vertex(x=0.0, y=-8.9, r=1.0), vertex(x=11.9, y=-8.9, r=1.3), vertex(x=11.9, y=-5.0, r=1.0), vertex(x=fork_x, y=-5.0, r=1.0), vertex(x=fork_x, y=fork_y0, r=1.0), vertex(x=11.9, y=fork_y0, r=1.0), vertex(x=11.9, y=wing_y, r=1.3), vertex(x=0.0, y=wing_y, r=1.0), vertex(x=0.0, y=4.0, r=0.5), vertex(x=tail_x, y=4.0, r=1.0)])).body(ctx, doc)
     if (err is not None):
-        return None, gofmt.errorf("block: %w", err)
-    for side in [1.0, -1.0]:
-        pad, err_2 = prism(ctx, doc, 4.0, pad_top, flip_y(side, [vertex(x=pad_back, y=5.3, r=round), vertex(x=face_x, y=5.3, r=round), vertex(x=face_x, y=8.4, r=round), vertex(x=pad_back, y=8.4, r=round)]))
-        if (err_2 is not None):
-            return None, gofmt.errorf("pad: %w", err_2)
-        body_2, err_2 = union(ctx, body_2, pad)
-        if (err_2 is not None):
-            return None, gofmt.errorf("pad union: %w", err_2)
-    channel, err = prism(ctx, doc, -1.0, groove_z, [vertex(x=-11.0, y=-1.85, r=round), vertex(x=7.7, y=-1.85, r=0.0), vertex(x=7.7, y=groove, r=0.0), vertex(x=-11.0, y=groove, r=round)])
-    if (err is not None):
-        return None, gofmt.errorf("groove tool: %w", err)
-    body_2, err = cut(ctx, body_2, channel)
-    if (err is not None):
-        return None, gofmt.errorf("groove: %w", err)
+        return None, err
+    pad = [vertex(x=pad_back, y=5.3, r=round), vertex(x=face_x, y=5.3, r=round), vertex(x=face_x, y=8.4, r=round), vertex(x=pad_back, y=8.4, r=round)]
     x, z = run10(carrier_pin_root)
-    pin, err = turned(ctx, doc, 0.0, 0.0, [line(0.0, 4.0), line((pivot_r + foot_of(carrier_pin_root)), 4.0), line((pivot_r + foot_of(carrier_pin_root)), 5.0), step(r=(pivot_r + x), z=(5.0 + z), arc=True, cr=3.8, cz=5.6, cw=True), line(pivot_r, 5.6), line(pivot_r, 13.3), line(0.0, 13.3)])
-    if (err is not None):
-        return None, gofmt.errorf("pin: %w", err)
-    pin, err = keyed(ctx, doc, pin, 0.0, 0.0, pivot_r, 8.7)
-    if (err is not None):
-        return None, gofmt.errorf("pin: %w", err)
-    body_2, err = union(ctx, body_2, pin)
-    if (err is not None):
-        return None, gofmt.errorf("pin union: %w", err)
-    return foot_hole(ctx, doc, body_2, carrier_foot_x, False)
-
-
-def line(r, z):
-    # models/nandgate/pivot.go:23
-    return step(r=r, z=z)
+    features = [shape(name="pads", from_=4.0, to=pad_top, outlines=all_rounded(pad, flip_y(-1.0, pad))).join, shape(name="groove", from_=-1.0, to=groove_z, outlines=all_rounded([vertex(x=-11.0, y=-1.85, r=round), vertex(x=7.7, y=-1.85, r=0.0), vertex(x=7.7, y=groove, r=0.0), vertex(x=-11.0, y=groove, r=round)])).cut, turned(name="post", x=0.0, y=0.0, outline=[line(0.0, 4.0), line((pivot_r + foot_of(carrier_pin_root)), 4.0), line((pivot_r + foot_of(carrier_pin_root)), 5.0), step(r=(pivot_r + x), z=(5.0 + z), arc=True, cr=3.8, cz=5.6, cw=True), line(pivot_r, 5.6), line(pivot_r, 13.3), line(0.0, 13.3)]).join]
+    features = (features + list(key_slots(0.0, pivot_r, 8.7)))
+    return apply(ctx, doc, body_2, *(features + [foot_hole(carrier_foot_x, False).cut]))
 
 
 def run10(r):
-    # models/nandgate/pivot.go:26
+    # models/nandgate/pivot.go:6
     return (r * ((1.0 - gomath.sin(run_angle)))), (r * ((1.0 - gomath.cos(run_angle))))
 
 
 def foot_of(r):
-    # models/nandgate/pivot.go:30
+    # models/nandgate/pivot.go:10
     return (r * ((1.0 - gomath.tan(0.08726646259971647))))
 
 
-def section(ctx, origin, u, steps):
-    # models/nandgate/pivot.go:33
-    origin = origin.copy()
-    u = u.copy()
-    frame, err = r3.new_frame(origin, u, r3.Vec(z=1.0))
-    if (err is not None):
-        return None, None, err
-    w = sketch.new_world()
-    plane, err = w.create_plane_from_frame(frame)
-    if (err is not None):
-        return None, None, err
-    s, err = w.create_sketch(plane)
-    if (err is not None):
-        return None, None, err
-    draw_steps(s, steps)
-    _, err_2 = s.solve(ctx)
-    if (err_2 is not None):
-        return None, None, gofmt.errorf("solve: %w", err_2)
-    err_3 = sketchcheck.verify_fully_constrained(ctx, s)
-    if (err_3 is not None):
-        return None, None, gofmt.errorf("verify sketch: %w", err_3)
-    for p in s.profiles():
-        if (p.valid and (len(p.holes) == 0)):
-            return s, p, None
-    return None, None, gofmt.new_error("no valid profile")
-
-
-def draw_steps(s, steps):
-    # models/nandgate/pivot.go:63
-    pts = [None for _ in range(len(steps))]
-    for i, p in enumerate(steps):
-        p = p.copy()
-        prev = steps[rt.imod((((i + len(steps)) - 1)), len(steps))].copy()
-        if prev.arc:
-            pts[i] = s.create_point(p.r, p.z)
-            if (gomath.abs_((p.z - prev.cz)) < 1e-09):
-                s.add_constraint(sketch.new_vertical_distance(s.origin(), pts[i], p.z))
-            else:
-                s.add_constraint(sketch.new_horizontal_distance(s.origin(), pts[i], p.r))
-            continue
-        pts[i] = sketchcheck.dimension_point(s, p.r, p.z)
-    for i_2, p_2 in enumerate(steps):
-        p_2 = p_2.copy()
-        a, b = pts[i_2], pts[rt.imod(((i_2 + 1)), len(pts))]
-        if (not p_2.arc):
-            s.create_line(a, b)
-        elif p_2.cw:
-            s.create_arc(sketchcheck.dimension_point(s, p_2.cr, p_2.cz), b, a)
-        else:
-            s.create_arc(sketchcheck.dimension_point(s, p_2.cr, p_2.cz), a, b)
-
-
-def turned(ctx, doc, x, y, steps):
-    # models/nandgate/pivot.go:92
-    s, p, err = section(ctx, r3.Vec(x=x, y=y), r3.Vec(x=1.0), steps)
-    if (err is not None):
-        return None, err
-    axis = decad.SketchLine(start=decad.Point2(), end=decad.Point2(v=1.0))
-    return decad.revolve(doc, s, p, axis, decad.FullRevolution()).do(ctx, at="models/nandgate/pivot.go:98")
-
-
-def pivot(ctx, doc):
-    # models/nandgate/pivot.go:102
+def pivot():
+    # models/nandgate/pivot.go:14
     ox, oz = run10(out_root)
     tx, tz = run10(top_root)
-    body_2, err = turned(ctx, doc, pivot_x, 0.0, [line(0.0, -1.0), line((ring_out + foot_of(out_root)), -1.0), line((ring_out + foot_of(out_root)), 0.0), step(r=(ring_out + ox), z=oz, arc=True, cr=5.0, cz=out_root, cw=True), line(ring_out, out_root), line(ring_out, ring_z), line(ring_in, ring_z), step(r=ring_in, z=6.4, arc=True, cr=3.7, cz=6.4, cw=True), line(3.7, floor_z), line((pivot_r + foot_of(top_root)), floor_z), step(r=(pivot_r + tx), z=(floor_z + tz), arc=True, cr=3.7, cz=6.7, cw=True), line(pivot_r, 6.7), line(pivot_r, 18.55), line(0.0, 18.55)])
-    if (err is not None):
-        return None, err
-    return keyed(ctx, doc, body_2, pivot_x, 0.0, pivot_r, lever_hi)
+    return turned(name="pivot", x=pivot_x, y=0.0, outline=[line(0.0, -1.0), line((ring_out + foot_of(out_root)), -1.0), line((ring_out + foot_of(out_root)), 0.0), step(r=(ring_out + ox), z=oz, arc=True, cr=5.0, cz=out_root, cw=True), line(ring_out, out_root), line(ring_out, ring_z), line(ring_in, ring_z), step(r=ring_in, z=6.4, arc=True, cr=3.7, cz=6.4, cw=True), line(3.7, floor_z), line((pivot_r + foot_of(top_root)), floor_z), step(r=(pivot_r + tx), z=(floor_z + tz), arc=True, cr=3.7, cz=6.7, cw=True), line(pivot_r, 6.7), line(pivot_r, 18.55), line(0.0, 18.55)])
 
 
 def band_pin(ctx, doc):
-    # models/nandgate/post.go:35
-    body_2, err = turned(ctx, doc, 0.0, 0.0, [line(0.0, 0.0), line(band_pin_foot, 0.0), line(band_pin_foot, 0.2), line(band_pin_r, band_pin_low), line(band_pin_r, band_pin_high), line(band_pin_head, 5.0), line(band_pin_head, band_pin_top), line(0.0, band_pin_top)])
+    # models/nandgate/post.go:34
+    body_2, err = turned(name="pin", x=0.0, y=0.0, outline=[line(0.0, 0.0), line(band_pin_foot, 0.0), line(band_pin_foot, 0.2), line(band_pin_r, band_pin_low), line(band_pin_r, band_pin_high), line(band_pin_head, 5.0), line(band_pin_head, band_pin_top), line(0.0, band_pin_top)]).body(ctx, doc)
     if (err is not None):
         return None, err
-    blade_2, err = prism(ctx, doc, -4.95, 0.15, blade(0.0, 0.0, blade_grow))
-    if (err is not None):
-        return None, gofmt.errorf("blade: %w", err)
-    return union(ctx, body_2, blade_2)
+    return shape(name="blade", from_=-4.95, to=0.15, outlines=all_rounded(blade(0.0, 0.0, blade_grow))).join(ctx, doc, body_2)
 
 
 def blade(x, y, by):
-    # models/nandgate/post.go:49
+    # models/nandgate/post.go:44
     o = box(((x - blade_x) - by), ((y - blade_y) - by), ((x + blade_x) + by), ((y + blade_y) + by))
     for i in range(len(o)):
         o[i].r = 0.8
     return o
 
 
-def band_slot(x, y, top):
-    # models/nandgate/post.go:58
-    def local_func(ctx, doc):
-        return prism(ctx, doc, (top - blade_slot), (top + 1.0), blade(x, y, press_gap))
-    return maker(name="band pin slot", make=local_func)
+def band_slots(top, *at):
+    # models/nandgate/post.go:53
+    at = list(at)
+    outlines = []
+    for p in at:
+        p = p.copy()
+        outlines = (outlines + [rounded(blade(p.x, p.y, press_gap))])
+    return shape(name="band pin slots", from_=(top - blade_slot), to=(top + 1.0), outlines=outlines)
 
 
 def box(x0, y0, x1, y1):
-    # models/nandgate/sketch.go:19
+    # models/nandgate/sketch.go:20
     return [vertex(x=x0, y=y0, r=0.0), vertex(x=x1, y=y0, r=0.0), vertex(x=x1, y=y1, r=0.0), vertex(x=x0, y=y1, r=0.0)]
 
 
-def extrude(ctx, doc, origin, v, depth, holes, draw):
-    # models/nandgate/sketch.go:25
-    origin = origin.copy()
-    v = v.copy()
-    frame, err = r3.new_frame(origin, r3.Vec(x=1.0), v)
-    if (err is not None):
-        return None, err
-    w = sketch.new_world()
-    plane, err = w.create_plane_from_frame(frame)
-    if (err is not None):
-        return None, err
-    s, err = w.create_sketch(plane)
-    if (err is not None):
-        return None, err
-    draw(s)
-    _, err_2 = s.solve(ctx)
-    if (err_2 is not None):
-        return None, gofmt.errorf("solve: %w", err_2)
-    err_3 = sketchcheck.verify_fully_constrained(ctx, s)
-    if (err_3 is not None):
-        return None, gofmt.errorf("verify sketch: %w", err_3)
-    for p in s.profiles():
-        if (p.valid and (len(p.holes) == holes)):
-            return decad.extrude(doc, s, p, decad.Distance(d=units.millimeters(depth), dir=decad.ALONG)).do(ctx, at="models/nandgate/sketch.go:49")
-    return None, gofmt.new_error("no valid profile")
+def line(r, z):
+    # models/nandgate/sketch.go:33
+    return step(r=r, z=z)
 
 
-def prism(ctx, doc, z0, z1, *outlines):
-    # models/nandgate/sketch.go:56
-    outlines = list(outlines)
-    def local_func(s):
-        for o in outlines:
-            draw_outline(s, o)
-    return extrude(ctx, doc, r3.Vec(z=z0), r3.Vec(y=1.0), (z1 - z0), (len(outlines) - 1), local_func)
+def circle(x, y, r):
+    # models/nandgate/sketch.go:35
+    return [step(r=(x + r), z=y, arc=True, cr=x, cz=y)]
 
 
-def side_prism(ctx, doc, outline, width):
-    # models/nandgate/sketch.go:65
-    def local_func(s):
-        draw_outline(s, outline)
-    return extrude(ctx, doc, r3.Vec(y=rt.fdiv(width, 2.0)), r3.Vec(z=1.0), width, 0, local_func)
-
-
-def disc(ctx, doc, x, y, r, z0, z1):
-    # models/nandgate/sketch.go:71
-    def local_func(s):
-        s.add_constraint(sketch.new_radius(s.create_circle(sketchcheck.dimension_point(s, x, y), r), r))
-    return extrude(ctx, doc, r3.Vec(z=z0), r3.Vec(y=1.0), (z1 - z0), 0, local_func)
-
-
-def draw_outline(s, outline):
-    # models/nandgate/sketch.go:78
+def rounded(outline):
+    # models/nandgate/sketch.go:39
     n = len(outline)
-    starts, ends = [None for _ in range(n)], [None for _ in range(n)]
+    out = []
     for i, v in enumerate(outline):
         v = v.copy()
         if (v.r == 0.0):
-            p = sketchcheck.dimension_point(s, v.x, v.y)
-            starts[i], ends[i] = p, p
+            out = (out + [line(v.x, v.y)])
             continue
         prev, next = outline[rt.imod((((i + n) - 1)), n)].copy(), outline[rt.imod(((i + 1)), n)].copy()
         ux, uy = unit((v.x - prev.x), (v.y - prev.y))
@@ -1708,25 +1521,112 @@ def draw_outline(s, outline):
         turn = ((ux * wy) - (uy * wx))
         side = gomath.copysign(v.r, turn)
         cut = (v.r * gomath.tan(rt.fdiv(gomath.abs_(gomath.atan2(turn, ((ux * wx) + (uy * wy)))), 2.0)))
-        cx, cy = ((v.x - (cut * ux)) - (side * uy)), ((v.y - (cut * uy)) + (side * ux))
-        starts[i] = sketchcheck.dimension_point(s, (v.x - (cut * ux)), (v.y - (cut * uy)))
-        centre = sketchcheck.dimension_point(s, cx, cy)
-        ex, ey = (v.x + (cut * wx)), (v.y + (cut * wy))
-        ends[i] = s.create_point(ex, ey)
-        if (gomath.abs_((ex - cx)) >= gomath.abs_((ey - cy))):
-            s.add_constraint(sketch.new_vertical_distance(s.origin(), ends[i], ey))
+        arc = step(r=(v.x - (cut * ux)), z=(v.y - (cut * uy)), arc=True, cr=((v.x - (cut * ux)) - (side * uy)), cz=((v.y - (cut * uy)) + (side * ux)), cw=(turn < 0.0))
+        end = line((v.x + (cut * wx)), (v.y + (cut * wy)))
+        m = len(out)
+        if (((m > 1) and out[(m - 2)].arc) and (gomath.hypot((out[(m - 2)].cr - arc.cr), (out[(m - 2)].cz - arc.cz)) < 1e-09)):
+            out[(m - 1)] = end.copy()
+            continue
+        out = (out + [arc.copy(), end.copy()])
+    return out
+
+
+def all_rounded(*outlines):
+    # models/nandgate/sketch.go:64
+    outlines = list(outlines)
+    out = []
+    for o in outlines:
+        out = (out + [rounded(o)])
+    return out
+
+
+def draw_steps(s, steps):
+    # models/nandgate/sketch.go:73
+    n = len(steps)
+    if (n == 1):
+        r = (steps[0].r - steps[0].cr)
+        round = s.create_circle(sketchcheck.dimension_point(s, steps[0].cr, steps[0].cz), r)
+        s.add_constraint(sketch.new_radius(round, r))
+        return round
+    pts = [None for _ in range(n)]
+    for i, p in enumerate(steps):
+        p = p.copy()
+        prev = steps[rt.imod((((i + n) - 1)), n)].copy()
+        if (not prev.arc):
+            pts[i] = sketchcheck.dimension_point(s, p.r, p.z)
+            continue
+        pts[i] = s.create_point(p.r, p.z)
+        if (gomath.abs_((p.r - prev.cr)) >= gomath.abs_((p.z - prev.cz))):
+            s.add_constraint(sketch.new_vertical_distance(s.origin(), pts[i], p.z))
         else:
-            s.add_constraint(sketch.new_horizontal_distance(s.origin(), ends[i], ex))
-        if (((ux * wy) - (uy * wx)) > 0.0):
-            s.create_arc(centre, starts[i], ends[i])
+            s.add_constraint(sketch.new_horizontal_distance(s.origin(), pts[i], p.r))
+    first = None
+    for i_2, p_2 in enumerate(steps):
+        p_2 = p_2.copy()
+        a, b = pts[i_2], pts[rt.imod(((i_2 + 1)), n)]
+        made = None
+        if (not p_2.arc):
+            made = s.create_line(a, b)
+        elif p_2.cw:
+            made = s.create_arc(sketchcheck.dimension_point(s, p_2.cr, p_2.cz), b, a)
         else:
-            s.create_arc(centre, ends[i], starts[i])
-    for i_2 in range(len(outline)):
-        s.create_line(ends[i_2], starts[rt.imod(((i_2 + 1)), n)])
+            made = s.create_arc(sketchcheck.dimension_point(s, p_2.cr, p_2.cz), a, b)
+        if (i_2 == 0):
+            first = made
+    return first
+
+
+def draw(ctx, origin, u, v, outlines, holes):
+    # models/nandgate/sketch.go:122
+    origin = origin.copy()
+    u = u.copy()
+    v = v.copy()
+    frame, err = r3.new_frame(origin, u, v)
+    if (err is not None):
+        return None, err
+    w = sketch.new_world()
+    plane, err = w.create_plane_from_frame(frame)
+    if (err is not None):
+        return None, err
+    s, err = w.create_sketch(plane)
+    if (err is not None):
+        return None, err
+    first = [None for _ in range(len(outlines))]
+    for i, o in enumerate(outlines):
+        first[i] = draw_steps(s, o)
+    for o_2 in holes:
+        draw_steps(s, o_2)
+    _, err_2 = s.solve(ctx)
+    if (err_2 is not None):
+        return None, gofmt.errorf("solve: %w", err_2)
+    err_3 = sketchcheck.verify_fully_constrained(ctx, s)
+    if (err_3 is not None):
+        return None, gofmt.errorf("verify sketch: %w", err_3)
+    out = drawing(sketch_=s)
+    cut = 0
+    for entity_2 in first:
+        for p in s.profiles():
+            if (p.valid and rt.contains(p.entities, entity_2)):
+                out.profiles = (out.profiles + [p])
+                cut = (cut + len(p.holes))
+    if ((len(out.profiles) != len(outlines)) or (cut != len(holes))):
+        return None, gofmt.new_error("an outline has no valid region of its own")
+    return out, None
+
+
+def apply(ctx, doc, body_2, *features):
+    # models/nandgate/sketch.go:242
+    features = list(features)
+    for f in features:
+        err = None
+        body_2, err = f(ctx, doc, body_2)
+        if (err is not None):
+            return None, err
+    return body_2, None
 
 
 def unit(x, y):
-    # models/nandgate/sketch.go:115
+    # models/nandgate/sketch.go:339
     l = gomath.hypot(x, y)
     return rt.fdiv(x, l), rt.fdiv(y, l)
 

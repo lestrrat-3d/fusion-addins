@@ -3,8 +3,9 @@
 
 Everything is measured from the sketch's own origin point, and nothing is fixed in place. Each place along an axis is
 dimensioned once, and every other point at that place is lined up with the dimensioned one. The curves are drawn where
-they belong first, so no constraint has to move anything. One that Fusion refuses does not stop the build: the report
-lists it, so that one run shows them all.
+they belong first, so no constraint has to move anything. Two points that Fusion refuses to line up are held in another
+way once everything else is in place. A constraint that is refused for good does not stop the build: the report lists it,
+so that one run shows them all.
 """
 
 import math
@@ -89,6 +90,10 @@ class Pen:
         self.problems, self.made, self.curves = [], {}, {}
         # Every distance given so far: the point it runs from, whether it is horizontal, its size, the point it holds.
         self.held = []
+        # The points that were lined up, as (the point it runs from, whether it is horizontal, its size, the point).
+        self.level = []
+        # Line-ups Fusion refused, to hold in another way at the end: the same four values, and what was refused.
+        self.refused = []
         self.root = joined(data)
         start, across = place_at(0.0, 0.0), place_at(1.0, 0.0)
         # The plan's horizontal can be Fusion's vertical: Fusion chooses which way a sketch's axes run.
@@ -121,42 +126,91 @@ class Pen:
     def drew(self, index, point):
         self.made.setdefault(self.root[index], point)
 
-    def _try(self, what, call, *args):
+    @staticmethod
+    def _call(call, *args):
+        """What the call made, or None, and why Fusion refused it, in brackets."""
         try:
-            made = call(*args)
+            return call(*args), ""
         except RuntimeError as exc:
-            made, what = None, "%s (%s)" % (what, str(exc).strip())
+            return None, " (%s)" % str(exc).strip()
+
+    def _try(self, what, call, *args):
+        made, why = self._call(call, *args)
         if not made:
-            self.problems.append("Fusion refused %s" % what)
+            self.problems.append("Fusion refused %s%s" % (what, why))
         return made
 
-    def _dimension(self, what, value, call, *args):
-        made = self._try(what, call, *args)
+    def _dimension(self, what, value, call, *args, quiet=False):
+        made = self._call(call, *args)[0] if quiet else self._try(what, call, *args)
         if made and abs(made.parameter.value - value) > VALUE_LIMIT:
             self.problems.append("%s measures %.7g, planned %.7g (cm)" % (what, made.parameter.value, value))
+        return made
 
     def _apart(self, a, b, distance, across):
         """Holds b at its distance in mm from a, along Fusion's horizontal or its vertical. Fusion has no dimension of
         zero, so a zero distance is a constraint that lines the two points up. A distance that another point already has
         from a lines b up with that point: Fusion refuses some repeated distances as over-constraining."""
-        kinds = adsk.fusion.DimensionOrientations
         rules = self.drawing.geometricConstraints
         name = "horizontal" if across else "vertical"
         line_up = rules.addVerticalPoints if across else rules.addHorizontalPoints
         if abs(distance) <= ZERO:
-            self._try("a zero %s distance" % name, line_up, a, b)
+            self._line_up("a zero %s distance" % name, line_up, a, a, across, 0.0, b)
             return
         for start, along, size, point in self.held:
             if start is a and along == across and abs(size - distance) <= ZERO and point is not b:
-                self._try("lining up two points at a %s distance of %g mm" % (name, abs(distance)), line_up, point, b)
+                self._line_up("lining up two points at a %s distance of %g mm" % (name, abs(distance)), line_up, point,
+                              a, across, distance, b)
                 return
         self.held.append((a, across, distance, b))
+        self._span(a, b, distance, across)
+
+    def _line_up(self, what, call, point, a, across, distance, b):
+        made, why = self._call(call, point, b)
+        if made:
+            self.level.append((a, across, distance, b))
+        else:
+            self.refused.append((a, across, distance, b, what + why))
+
+    def _hold_refused(self):
+        """Holds each point Fusion refused to line up in another way: the same again, now that the rest is held, then
+        lined up with another point at its place, then at its distance from a point elsewhere. None of these says more
+        than the refused one did, so the sketch comes out the same."""
+        rules = self.drawing.geometricConstraints
+        refused, self.refused = self.refused, []
+        for a, across, distance, b, what in refused:
+            line_up = rules.addVerticalPoints if across else rules.addHorizontalPoints
+            along = [(size, point) for start, way, size, point in self.held + self.level
+                     if start is a and way == across and point is not b]
+            same = [point for size, point in along if abs(size - distance) <= ZERO]
+            if abs(distance) <= ZERO:
+                same.insert(0, a)
+            if any(self._call(line_up, point, b)[0] for point in same):
+                self.level.append((a, across, distance, b))
+                self._recovered(what, "lining it up later")
+                continue
+            # The nearest first; a few tries are enough to tell that Fusion wants none.
+            others = sorted((one for one in along if abs(one[0] - distance) > ZERO), key=lambda o: abs(o[0] - distance))
+            for size, point in others[:4]:
+                if self._span(point, b, distance - size, across, quiet=True):
+                    self._recovered(what, "a distance of %g mm from another point" % abs(distance - size))
+                    break
+            else:
+                self.problems.append("Fusion refused %s" % what)
+
+    def _recovered(self, what, how):
+        futil.log("%s: Fusion refused %s, then took %s" % (self.at, what, how), force_console=True)
+
+    def _span(self, a, b, distance, across, quiet=False):
+        """A dimension between two points along one direction. quiet leaves a refusal out of the problems."""
+        kinds = adsk.fusion.DimensionOrientations
+        name = "horizontal" if across else "vertical"
         p, q = a.geometry, b.geometry
         text = adsk.core.Point3D.create((p.x + q.x) / 2 + (0.0 if across else 0.2),
                                         (p.y + q.y) / 2 + (0.2 if across else 0.0), 0.0)
-        self._dimension("a %s distance of %g mm" % (name, abs(distance)), abs(distance) / 10,
-                        self.drawing.sketchDimensions.addDistanceDimension, a, b,
-                        kinds.HorizontalDimensionOrientation if across else kinds.VerticalDimensionOrientation, text)
+        add, kind = self.drawing.sketchDimensions.addDistanceDimension, (
+            kinds.HorizontalDimensionOrientation if across else kinds.VerticalDimensionOrientation)
+        return self._dimension("a %s distance of %g mm" % (name, abs(distance)), abs(distance) / 10, add, a, b, kind,
+                               text, quiet=quiet)
 
     def _ends(self, line):
         _, a, b, _ = self.data["curves"][line]
@@ -225,6 +279,7 @@ class Pen:
                 self._dimension(what, rest[1] / 10, add, self.curves[rest[0]], text)
             else:
                 self.problems.append("no Fusion call for %s" % what)
+        self._hold_refused()
 
     def axis(self, x, y, dx, dy):
         """A construction line from (x, y) along a direction, held by its two ends."""

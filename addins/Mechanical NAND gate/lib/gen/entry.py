@@ -48,6 +48,8 @@ def _measured_plan(values):
     made = document.plan()
     for op, recorded in zip(made["ops"], build["ops"]):
         op["measured"] = recorded["result"]
+    # The record also names each body's part and its groups, which the model's containers do not hold.
+    made["bodies"] = [dict(recorded, **entry) for entry, recorded in zip(made["bodies"], build["bodies"])]
     wanted = [dict(build["ops"][entry["body"] - 1]["result"], component=entry["component"]) for entry in made["bodies"]]
     return made, wanted
 
