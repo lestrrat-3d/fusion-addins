@@ -797,22 +797,29 @@ def design(log, plan=None):
     if plan:
         rims = [(r["normal"], r["offset"]) for r in plan["ops"] if r["kind"] == "chamfer"]
         rims += [(r["normal"], r["offset"]) for r in plan.get("empty", [])]
-    made = []
+    class Occurrence:
+        """An occurrence as the component it stands in has it, or seen through others: matrices then runs outwards."""
 
-    def occurrence(component, transform):
-        made.append(types.SimpleNamespace(component=component, matrix=transform.matrix or UNMOVED))
-        return made[-1]
+        def __init__(self, component, matrices, native=True):
+            self.component, self.matrices, self.native = component, matrices, native
 
-    def new_component(transform):
-        log.append("component")
-        return occurrence(Component(log, rims), transform)
+        def createForAssemblyContext(self, outer):
+            assert self.native, "only the component's own occurrence can be seen from elsewhere"
+            return Occurrence(self.component, self.matrices + outer.matrices, native=False)
 
-    def existing_component(component, transform):
-        log.append("occurrence")
-        return occurrence(component, transform)
+    class Occurrences(Many):
+        def addNewComponent(self, transform):
+            log.append("component")
+            component = Component(log, rims)
+            component.occurrences = Occurrences()
+            return self.addExistingComponent(component, transform)
 
-    return types.SimpleNamespace(designType=1, made=made, rootComponent=types.SimpleNamespace(
-        occurrences=types.SimpleNamespace(addNewComponent=new_component, addExistingComponent=existing_component)))
+        def addExistingComponent(self, component, transform):
+            log.append("occurrence")
+            self.append(Occurrence(component, [transform.matrix or UNMOVED]))
+            return self[-1]
+
+    return types.SimpleNamespace(designType=1, rootComponent=types.SimpleNamespace(occurrences=Occurrences()))
 
 
 class Collection(list):
@@ -1471,11 +1478,11 @@ class FailureMessageTest(unittest.TestCase):
         self.assertEqual(self.command.ui.shown, [])
         made, step = [], self.command.build._step
 
-        def one_more(where, components, bodies, owner, op, report, placed):
-            step(where, components, bodies, owner, op, report, placed)
+        def one_more(tree, bodies, owner, op, report):
+            step(tree, bodies, owner, op, report)
             if owner == name and not made:
                 made.append(Body(bodies[op["output"]].solid))
-                components[owner].component.bodies.append(made[0])
+                tree.parts[owner].component.bodies.append(made[0])
 
         self.command.app.activeProduct = design(self.log, plan)
         with unittest.mock.patch.object(self.command.build, "_step", one_more):

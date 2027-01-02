@@ -148,6 +148,39 @@ class ShorterPlanTest(unittest.TestCase):
             number = ops[number - 1]["inputs"][0]
         return number, [m for m in motions if m]
 
+    @staticmethod
+    def places(short, key):
+        """The matrices that lead out from each place of a group."""
+        if not key:
+            return [[]]
+        group = short["groups"][key]
+        outer, = ShorterPlanTest.places(short, group["parent"])
+        return [[matrix] + outer for matrix in group["places"]]
+
+    def test_the_browser_shows_the_groups(self):
+        """Every part is in the groups its record names, and each group is one occurrence with one check box."""
+        for record in records():
+            with self.subTest(build=record["params"]):
+                plan, _ = plan_for(record["params"])
+                made = design(self.log)
+                drop = [{k: v for k, v in op.items() if k != "measured"} for op in plan["ops"]]
+                with unittest.mock.patch.object(self.build, "chamfer", lambda component, body, op: body):
+                    self.build.build(made, gen("rt.shorten").shorten(dict(plan, ops=drop)))
+                found = []
+
+                def walk(component, path):
+                    for one in component.occurrences:
+                        if one.component.bodies:
+                            found.append((tuple(path), one.component.name))
+                            self.assertFalse(one.component.occurrences)
+                        else:
+                            same = [o for o in component.occurrences if o.component is one.component]
+                            number = " %d" % (same.index(one) + 1) if len(same) > 1 else ""
+                            walk(one.component, path + [one.component.name + number])
+
+                walk(made.rootComponent, [])
+                self.assertEqual(sorted(found), sorted((tuple(e["group"]), e["part"]) for e in plan["bodies"]))
+
     def test_every_body_is_where_the_record_has_it(self):
         r3, shorten = gen("rt.r3"), gen("rt.shorten").shorten
         for record in records():
@@ -158,7 +191,10 @@ class ShorterPlanTest(unittest.TestCase):
                 self.assertFalse([op for op in short["ops"] if op["kind"] in ("copy", "transform")])
                 seen = {}
                 for name, placed in short["placed"].items():
-                    for number, matrix in placed["places"]:
+                    places = [(number, matrix, outer) for place in placed["places"]
+                              for matrix in [place["matrix"]]
+                              for number, outer in zip(place["bodies"], self.places(short, place["group"]))]
+                    for number, matrix, outer in places:
                         seen[number] = name
                         source, motions = self.recorded_place(plan["ops"], number)
                         self.assertEqual(source, placed["source"])
@@ -168,13 +204,24 @@ class ShorterPlanTest(unittest.TestCase):
                                 want = r3.Transform(*(r3.Vec(*m[k]) for k in ("x", "y", "z", "t"))).apply(want)
                             got = r3.Transform(*(r3.Vec(*matrix[k]) for k in ("x", "y", "z", "t"))).apply(
                                 r3.Vec(*corner))
+                            for m in outer:
+                                got = r3.Transform(*(r3.Vec(*m[k]) for k in ("x", "y", "z", "t"))).apply(got)
                             self.assertLess(got.sub(want).length(), PLAN_LIMIT)
+                self.assertEqual(sorted(seen), sorted(entry["body"] for entry in plan["bodies"]))
                 for entry in plan["bodies"]:
                     self.assertEqual(seen.get(entry["body"], entry["component"]), entry["component"])
 
+    @staticmethod
+    def moved(found):
+        """The placed body's solid, where its occurrences put it."""
+        solid = found.body.solid
+        for occurrence in reversed(found.path):
+            solid = gen("rt.checks").Moved(solid, occurrence.matrices[0])
+        return solid
+
     def test_each_body_keeps_its_shape(self):
         """The stand-ins carry out the plan both ways. The solids agree at points round every sketch corner."""
-        checks, r3, shorten = gen("rt.checks"), gen("rt.r3"), gen("rt.shorten").shorten
+        r3, shorten = gen("rt.r3"), gen("rt.shorten").shorten
         plan, _ = plan_for(records()[0]["params"])
         short, drop = shorten(plan), lambda op: {k: v for k, v in op.items() if k != "measured"}
         solids = {}
@@ -188,8 +235,8 @@ class ShorterPlanTest(unittest.TestCase):
             solids[name] = {}
             for entry in one["bodies"]:
                 found = bodies[entry["body"]]
-                solids[name][entry["body"]] = found.solid if name == "long" or not hasattr(found, "occurrence") else (
-                    checks.Moved(found.body.solid, found.occurrence.matrix))
+                solids[name][entry["body"]] = found.solid if name == "long" or not hasattr(found, "path") else (
+                    self.moved(found))
         rng = random.Random(1)
         for number, recorded in ((e["body"], plan["ops"][e["body"] - 1]["measured"]) for e in plan["bodies"]):
             low, high = recorded["min"], recorded["max"]
@@ -202,8 +249,8 @@ class ShorterPlanTest(unittest.TestCase):
         short = gen("rt.shorten").shorten(plan)
         left = [op["kind"] for op in short["ops"] if op["kind"] != "none"]
         self.assertLess(len(left), len(plan["ops"]))
-        self.assertNotIn("union", left)
-        self.assertEqual(sum(len(p["places"]) for p in short["placed"].values()), len(plan["bodies"]))
+        self.assertEqual(sum(len(place["bodies"]) for p in short["placed"].values() for place in p["places"]),
+                         len(plan["bodies"]))
 
 
 class PlacedBodyTest(unittest.TestCase):
@@ -215,7 +262,7 @@ class PlacedBodyTest(unittest.TestCase):
                        "bounds_bound": 0.0}
 
     def check(self, low, high):
-        self.build.check(self.build.Placed(body(1.0), body(1.0, low, high)), self.wanted)
+        self.build.check(self.build.Placed(body(1.0), [body(1.0, low, high)]), self.wanted)
 
     def test_the_place_decides(self):
         self.check((9, 0, 0), (10, 1, 1))

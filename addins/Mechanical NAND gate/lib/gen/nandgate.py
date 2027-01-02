@@ -1367,9 +1367,9 @@ def follow(at, driver):
 
 
 def lever(ctx, doc):
-    # models/nandgate/moving.go:40
+    # models/nandgate/moving.go:41
     side = []
-    for p in [vertex(x=arm_w, y=0.0, r=0.0), vertex(x=arm_w, y=8.4, r=1.0), vertex(x=arm_slim, y=10.0, r=1.5), vertex(x=arm_slim, y=18.0, r=1.5), vertex(x=arm_tip, y=19.8, r=1.0), vertex(x=arm_tip, y=25.3, r=0.8)]:
+    for p in [vertex(x=arm_w, y=0.0, r=0.0), vertex(x=arm_w, y=8.4, r=1.0), vertex(x=arm_slim, y=10.0, r=1.5), vertex(x=arm_slim, y=18.0, r=1.5), vertex(x=arm_tip, y=19.8, r=1.0), vertex(x=arm_tip, y=arm_end, r=0.8)]:
         p = p.copy()
         side = (side + [vertex(x=p.x, y=p.y, r=p.r)])
     outline = []
@@ -1397,11 +1397,30 @@ def lever(ctx, doc):
     rooted = local_func
     drive = rooted(lever_pin, line(0.0, pin_end), line(lever_pin, pin_end))
     hold = rooted(_band_pin, line(0.0, band_low), line(band_rim, band_low), line(band_rim, 6.5), line(_band_pin, 7.2))
-    return apply(ctx, doc, body_2, turned(name="hub", x=pivot_x, y=0.0, outline=[line(0.0, hub_z), line(hub_r, hub_z), line(hub_r, lever_z), line(boss_r, lever_z), line(boss_r, lever_hi), line(0.0, lever_hi)]).join, turned(name="short pin", x=pivot_x, y=arm_in, outline=drive).join, turned(name="long pin", x=pivot_x, y=-23.0, outline=drive).join, turned(name="band pin", x=pivot_x, y=arm_out, outline=hold).join, shape(name="arm's ends", from_=9.45, to=14.95, outlines=all_rounded(box(32.9, arm_end, 43.1, 30.2), box(32.9, -30.2, 43.1, -25.2))).cut, shape(name="bore", from_=6.95, to=14.95, outlines=[circle(pivot_x, 0.0, bore_r)]).cut)
+    return apply(ctx, doc, body_2, turned(name="hub", x=pivot_x, y=0.0, outline=[line(0.0, hub_z), line(hub_r, hub_z), line(hub_r, lever_z), line(boss_r, lever_z), line(boss_r, lever_hi), line(0.0, lever_hi)]).join, turned(name="short pin", x=pivot_x, y=arm_in, outline=drive).join, outer_pin(turned(name="long pin", x=pivot_x, y=-23.0, outline=drive)), outer_pin(turned(name="band pin", x=pivot_x, y=arm_out, outline=hold)), shape(name="bore", from_=6.95, to=14.95, outlines=[circle(pivot_x, 0.0, bore_r)]).cut)
+
+
+def outer_pin(pin):
+    # models/nandgate/moving.go:83
+    pin = pin.copy()
+    def local_func(ctx, doc, body_2):
+        side = gomath.copysign(1.0, pin.y)
+        past = shape(name="arm end", from_=9.45, to=14.95, outlines=all_rounded(flip_y(side, box(32.9, 25.1, 43.1, 30.2))))
+        added, err = pin.body(ctx, doc)
+        if (err is not None):
+            return None, err
+        added, err = past.cut(ctx, doc, added)
+        if (err is not None):
+            return None, err
+        body_2, err = decad.union(body_2, added).do(ctx, at="models/nandgate/moving.go:95")
+        if (err is not None):
+            return None, gofmt.errorf("join %s: %w", pin.name, err)
+        return body_2, None
+    return local_func
 
 
 def gusset(half, r):
-    # models/nandgate/moving.go:87
+    # models/nandgate/moving.go:105
     slope = gomath.tan(0.6108652381980153)
     x = (half + 1.2)
     y = gomath.sqrt(((r * r) - (x * x)))
@@ -1409,7 +1428,7 @@ def gusset(half, r):
 
 
 def bar(ctx, doc):
-    # models/nandgate/moving.go:96
+    # models/nandgate/moving.go:114
     wide, narrow = gusset(2.5, boss_r)
     body_2, err = shape(name="beam", from_=6.35, to=8.75, outlines=all_rounded([vertex(x=-2.0, y=-13.05, r=0.0), vertex(x=2.0, y=-13.05, r=0.0), vertex(x=2.0, y=-9.5, r=0.0), vertex(x=2.5, y=(-narrow.y), r=0.0), vertex(x=wide.x, y=(-wide.y), r=0.0), vertex(x=wide.x, y=wide.y, r=0.0), vertex(x=2.5, y=narrow.y, r=0.0), vertex(x=2.0, y=9.5, r=0.0), vertex(x=2.0, y=lane_a, r=0.0), vertex(x=-2.0, y=lane_a, r=0.0), vertex(x=-2.0, y=9.5, r=0.0), vertex(x=-2.5, y=narrow.y, r=0.0), vertex(x=(-wide.x), y=wide.y, r=0.0), vertex(x=(-wide.x), y=(-wide.y), r=0.0), vertex(x=-2.5, y=(-narrow.y), r=0.0), vertex(x=-2.0, y=-9.5, r=0.0)])).body(ctx, doc)
     if (err is not None):
@@ -1418,7 +1437,7 @@ def bar(ctx, doc):
 
 
 def carrier(ctx, doc):
-    # models/nandgate/moving.go:126
+    # models/nandgate/moving.go:144
     body_2, err = shape(name="block", to=block_t, outlines=all_rounded([vertex(x=tail_x, y=-4.0, r=1.0), vertex(x=0.0, y=-4.0, r=0.5), vertex(x=0.0, y=-8.9, r=1.0), vertex(x=11.9, y=-8.9, r=1.3), vertex(x=11.9, y=-5.0, r=1.0), vertex(x=fork_x, y=-5.0, r=1.0), vertex(x=fork_x, y=fork_y0, r=1.0), vertex(x=11.9, y=fork_y0, r=1.0), vertex(x=11.9, y=wing_y, r=1.3), vertex(x=0.0, y=wing_y, r=1.0), vertex(x=0.0, y=4.0, r=0.5), vertex(x=tail_x, y=4.0, r=1.0)])).body(ctx, doc)
     if (err is not None):
         return None, err

@@ -630,10 +630,11 @@ def owners(plan):
 
 
 class Placed:
-    """One occurrence of a component that holds one body, as a body at the occurrence's place."""
+    """One occurrence of a component that holds one body, as a body at the occurrence's place. path holds the occurrences
+    it is reached through, the outermost first, each as its own component has it."""
 
-    def __init__(self, body, occurrence):
-        self.body, self.occurrence = body, occurrence
+    def __init__(self, body, path):
+        self.body, self.path = body, path
 
     @property
     def faces(self):
@@ -644,16 +645,107 @@ class Placed:
 
     @property
     def preciseBoundingBox(self):
-        return self.occurrence.preciseBoundingBox
+        """The box in the whole model's coordinates, which Fusion gives for an occurrence seen from the root."""
+        seen = self.path[0]
+        for occurrence in self.path[1:]:
+            seen = require(occurrence.createForAssemblyContext(seen), "see an occurrence from the root")
+        return seen.preciseBoundingBox
 
 
-def place(design, first, placed, bodies):
-    """Adds the component's other occurrences, and files each planned body. The component was built in the first."""
-    occurrences = design.rootComponent.occurrences
-    for count, (number, matrix) in enumerate(placed["places"]):
-        occurrence = first if count == 0 else require(
-            occurrences.addExistingComponent(first.component, _motion(matrix)), "add an occurrence")
-        bodies[number] = Placed(bodies[placed["source"]], occurrence)
+class Tree:
+    """The occurrences of the build: the plan's groups, each made when a part first needs it, and the parts in them."""
+
+    def __init__(self, design, plan):
+        self.root = design.rootComponent
+        self.groups, self.placed = plan.get("groups", {}), plan.get("placed", {})
+        # The first occurrence of each group, and of each component by its name.
+        self.made, self.parts = {}, {}
+
+    def component(self, name):
+        """The component of that name, made at its first place."""
+        if name not in self.parts:
+            placed = self.placed.get(name)
+            first = placed["places"][0] if placed else None
+            self.parts[name] = self._add(self._inside(first["group"] if first else ()),
+                                         placed["name"] if placed else name,
+                                         _motion(first["matrix"]) if first else adsk.core.Matrix3D.create())
+        return self.parts[name].component
+
+    def _inside(self, key):
+        """The component a group's members go in."""
+        if not key:
+            return self.root
+        if key not in self.made:
+            group = self.groups[key]
+            self.made[key] = self._add(self._inside(group["parent"]), group["name"], _motion(group["places"][0]))
+        return self.made[key].component
+
+    @staticmethod
+    def _add(where, name, matrix):
+        occurrence = require(where.occurrences.addNewComponent(matrix), "create component")
+        occurrence.component.name = name
+        return occurrence
+
+    def place(self, name, bodies):
+        """Adds the component's other occurrences, and returns its planned bodies, each with the group it stands in and
+        the occurrence there."""
+        placed, first = self.placed[name], self.parts[name]
+        out = []
+        for count, place in enumerate(placed["places"]):
+            occurrence = first if count == 0 else require(self._inside(
+                place["group"]).occurrences.addExistingComponent(first.component, _motion(place["matrix"])),
+                "add an occurrence")
+            out.append((place, occurrence, bodies[placed["source"]]))
+        return out
+
+    def repeat(self):
+        """Adds each group's other occurrences, once its members are all in the first, and returns every occurrence of
+        each group."""
+        out = {}
+        for key, group in self.groups.items():
+            if key in self.made:
+                first = self.made[key]
+                out[key] = [first] + [require(self._inside(group["parent"]).occurrences.addExistingComponent(
+                    first.component, _motion(matrix)), "add a group") for matrix in group["places"][1:]]
+        return out
+
+
+def _paths(groups, made, key):
+    """The occurrences that lead to each place of a group."""
+    if not key:
+        return [[]]
+    # Only the innermost group is repeated, so there is one way to its parent.
+    parent, = _paths(groups, made, groups[key]["parent"])
+    return [parent + [occurrence] for occurrence in made[key]]
+
+
+def place(tree, bodies, stopped, failures):
+    """Places every part and group again where the plan wants it, and files each planned body."""
+    found = []
+    for name in tree.placed:
+        if name in stopped or name not in tree.parts:
+            continue
+        try:
+            found += tree.place(name, bodies)
+        except Exception as exc:
+            _failed("placing %s: %s" % (name, exc), exc, failures)
+            stopped.add(name)
+    try:
+        made = tree.repeat()
+    except Exception as exc:
+        _failed("placing the groups: %s" % exc, exc, failures)
+        return
+    for where, occurrence, body in found:
+        for number, path in zip(where["bodies"], _paths(tree.groups, made, where["group"])):
+            bodies[number] = Placed(body, path + [occurrence])
+
+
+def _failed(text, exc, failures):
+    """Ends the build with what went wrong, or with a list for failures, files it there."""
+    if failures is None:
+        raise BuildError(text) from exc
+    futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
+    failures.append(text)
 
 
 def build(design, plan, failures=None, report=None):
@@ -669,9 +761,8 @@ def build(design, plan, failures=None, report=None):
     report = report or constrain.Report()
     if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
         raise BuildError("enable design history before building")
-    components, bodies, stopped = {}, {}, set()
+    tree, bodies, stopped = Tree(design, plan), {}, set()
     owner = owners(plan)
-    places = plan.get("placed", {})
     for step, op in enumerate(plan["ops"]):
         if op["kind"] == "none":
             continue
@@ -680,7 +771,7 @@ def build(design, plan, failures=None, report=None):
             continue
         try:
             before = _volume(bodies, op["inputs"][0]) if "measured" in op and op["inputs"] else None
-            _step(design, components, bodies, name, op, report, places.get(name))
+            _step(tree, bodies, name, op, report)
             if "measured" in op:
                 report.problems += compare_step(step, op, plan["ops"], bodies[op["output"]], before)
             for rim in plan.get("empty", []):
@@ -690,27 +781,13 @@ def build(design, plan, failures=None, report=None):
                         rim["offset"], len(taken)))
         except Exception as exc:
             text = "step %d, %s at %s: %s" % (step + 1, op["kind"], op["at"], exc)
-            if failures is None:
-                raise BuildError(text) from exc
-            futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
-            failures.append("%s: %s" % (name, text))
+            _failed(text if failures is None else "%s: %s" % (name, text), exc, failures)
             stopped.add(name)
-    for name, placed in places.items():
-        if name in stopped:
-            continue
-        try:
-            place(design, components[name], placed, bodies)
-        except Exception as exc:
-            text = "placing %s: %s" % (name, exc)
-            if failures is None:
-                raise BuildError(text) from exc
-            futil.log(traceback.format_exc(), adsk.core.LogLevels.ErrorLogLevel, force_console=True)
-            failures.append(text)
-            stopped.add(name)
+    place(tree, bodies, stopped, failures)
     report.finish()
-    for name, occurrence in components.items():
+    for name, occurrence in tree.parts.items():
         held = occurrence.component.bRepBodies.count
-        planned = 1 if name in places else sum(b["component"] == name for b in plan["bodies"])
+        planned = 1 if name in tree.placed else sum(b["component"] == name for b in plan["bodies"])
         text = "%s holds %d bodies, planned %d" % (name, held, planned)
         futil.log(text, force_console=True)
         if held != planned and name not in stopped:
@@ -718,13 +795,9 @@ def build(design, plan, failures=None, report=None):
     return bodies
 
 
-def _step(design, occurrences, bodies, name, op, report, placed=None):
+def _step(tree, bodies, name, op, report):
     """Carries out one step in the component of that name and files its body under the step's output number."""
-    if name not in occurrences:
-        matrix = _motion(placed["places"][0][1]) if placed else adsk.core.Matrix3D.create()
-        occurrences[name] = require(design.rootComponent.occurrences.addNewComponent(matrix), "create component")
-        occurrences[name].component.name = name
-    component = occurrences[name].component
+    component = tree.component(name)
     if op["kind"] == "revolve":
         body = revolve(component, op, report)
     elif op["kind"] == "extrude":

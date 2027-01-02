@@ -1,6 +1,6 @@
 {
  "format": 1,
- "gallery_commit": "948cf0fbcbea57cb18a81dd6be943982980fbb2a",
+ "gallery_commit": "73fcce7bcb23da65675889e37c2e45635b7f3ed0",
  "go": "go1.27.4",
  "modules": {
   "github.com/lestrrat-3d/decad": "v0.0.0-20270101121213-4a07693bc9bf",
@@ -25232,35 +25232,67 @@
  "bodies": [
   {
    "body": 39,
-   "component": "Latch Bases"
+   "component": "Latch Bases",
+   "part": "Latch Base",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 45,
-   "component": "Latch Sliders"
+   "component": "Latch Sliders",
+   "part": "Latch Slider",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 54,
-   "component": "Cranks"
+   "component": "Cranks",
+   "part": "Crank",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 62,
-   "component": "Fingers"
+   "component": "Fingers",
+   "part": "Finger",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 69,
-   "component": "Buttons"
+   "component": "Buttons",
+   "part": "Button",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 73,
-   "component": "Band Pins"
+   "component": "Band Pins",
+   "part": "Band Pin",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 75,
-   "component": "Foot Pins"
+   "component": "Foot Pins",
+   "part": "Foot Pin",
+   "group": [
+    "Input Button"
+   ]
   },
   {
    "body": 77,
-   "component": "Links"
+   "component": "Links",
+   "part": "Link",
+   "group": [
+    "Input Button"
+   ]
   }
  ]
 }

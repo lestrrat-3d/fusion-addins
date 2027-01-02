@@ -2,7 +2,7 @@
 import os
 
 DEBUG = False
-GALLERY_REVISION = "948cf0fbcbea57cb18a81dd6be943982980fbb2a"
+GALLERY_REVISION = "73fcce7bcb23da65675889e37c2e45635b7f3ed0"
 MODEL = "nandgate"
 ADDIN_NAME = os.path.basename(os.path.dirname(__file__))
 CMD_ID = "lestrrat3d_nandgate_create"
